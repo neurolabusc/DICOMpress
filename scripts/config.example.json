@@ -7,5 +7,9 @@
   },
   "smb": {
     "mount_point": "/mnt/dicom-mirror"
+  },
+  "nifti": {
+    "work_dir": "/var/tmp",
+    "max_per_run": 10
   }
 }

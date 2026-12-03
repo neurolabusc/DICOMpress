@@ -1,0 +1,164 @@
+# Deploying the systemd receiver changes, and rolling them back
+
+For the production receiver (Ubuntu 24.04, service account `radmin`, systemd
+mode). The receiver already runs `storescp.service` + `archive-watcher.timer`
+from an earlier, server-only version of these files, so a rollback means
+**restoring the files the server had before the deploy**. Take the snapshot
+in step 1 first; without it there is nothing to roll back to.
+
+What a deploy changes on the server:
+
+| File | Change |
+|---|---|
+| `/etc/systemd/system/storescp.service` | `--sort-on-study-uid` (dirs `st_<StudyInstanceUID>`) instead of `--sort-conc-studies` (`st_<timestamp>`) |
+| `/etc/systemd/system/archive-watcher.service` | `StateDirectory=archive-watcher` |
+| `/usr/local/bin/archive-watcher.sh` | 90 s quiet period; renames a study to `archiving.<name>.<epoch>` before archiving; no per-study markers; unit shows `failed` when a study fails |
+| `/etc/systemd/system/nifti-convert.{service,timer}`, `/usr/local/bin/convert_nifti.py` | new, optional |
+| venv | `pip install dcm2niix` (new, only used by the converter) |
+| `~/.config/dicompress/config.json` | optional new `"nifti"` block |
+
+`archive_study.py` and `teams_notifier.py` are unchanged.
+
+## 1. Snapshot (before deploying)
+
+```bash
+B=/var/backups/dicompress-$(date +%Y%m%d-%H%M%S)
+sudo mkdir -p "$B"
+sudo cp -a /etc/systemd/system/storescp.service \
+           /etc/systemd/system/archive-watcher.service \
+           /etc/systemd/system/archive-watcher.timer \
+           /usr/local/bin/archive-watcher.sh "$B"/
+sudo cp -a /usr/local/etc/archive-watcher.conf "$B"/ 2>/dev/null   # if present
+sudo cp -a /home/radmin/.config/dicompress/config.json "$B"/
+/home/radmin/DICOMpress-venv/bin/pip freeze | sudo tee "$B"/pip-freeze.txt >/dev/null
+ls -l "$B"; echo "$B"          # note this path; rollback needs it
+```
+
+## 2. Deploy
+
+Do it while the scanner is idle: restarting storescp ends open associations
+after up to 120 s (`TimeoutStopSec`).
+
+```bash
+# An old override would pin the quiet period below storescp's 60 s DIMSE
+# timeout and bring back the half-archived-study bug.
+grep -n QUIET_SECONDS /usr/local/etc/archive-watcher.conf   # delete the line, or set >= 90
+
+# From the Mac checkout (the receiver has no git checkout). Copy only what
+# deploys: the Mac's venv/ is useless on Linux. A dated dir keeps old copies
+# from mixing in.
+#   D=DICOMpress-deploy-$(date +%Y%m%d)
+#   ssh radmin@<receiver> "mkdir -p $D"
+#   cd ~/Developer/DICOMpress && scp -r scripts systemd docs radmin@<receiver>:$D/
+cd ~/DICOMpress-deploy-YYYYMMDD
+sudo install -m 755 scripts/archive-watcher.sh /usr/local/bin/
+sudo install -m 644 systemd/storescp.service systemd/archive-watcher.service \
+                    systemd/archive-watcher.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart storescp.service
+```
+
+The NIfTI converter is separate; enable it later per README "Optional:
+convert lab-folder archives to NIfTI".
+
+Verify: send a study (or `storescu -aec PY_STORE_SCP localhost 11112
+DICOMs/MR.dcm` on the receiver), then
+
+```bash
+ls /tmp/dicom_incoming/                  # st_<long UID>, not st_<timestamp>
+journalctl -u archive-watcher -f         # "quiet for …s … archiving", then "archived"
+```
+
+## 3. Roll back
+
+1. **Stop new work and let a running pass finish.**
+
+   ```bash
+   sudo systemctl disable --now nifti-convert.timer 2>/dev/null
+   sudo systemctl stop archive-watcher.timer
+   sudo flock /var/lib/archive-watcher/.lock true   # returns once no watcher pass is running
+   ```
+
+2. **Restore the snapshot** (`B` = the path printed in step 1).
+
+   ```bash
+   B=/var/backups/dicompress-YYYYMMDD-HHMMSS
+   sudo install -m 644 "$B"/storescp.service "$B"/archive-watcher.service \
+                       "$B"/archive-watcher.timer /etc/systemd/system/
+   sudo install -m 755 "$B"/archive-watcher.sh /usr/local/bin/
+   [ -f "$B"/archive-watcher.conf ] && sudo install -m 644 "$B"/archive-watcher.conf /usr/local/etc/
+   sudo systemctl daemon-reload
+   sudo systemctl restart storescp.service       # scanner idle, as for the deploy
+   sudo systemctl start archive-watcher.timer
+   ```
+
+3. **Pending studies.**
+   - `st_<UID>` dirs: the old watcher archives any `st_*` dir; nothing to do.
+   - `archiving.st_*` dirs are studies whose archive run failed under the new
+     watcher. The old one ignores them. After fixing the cause, retry one with
+     `mv -T /tmp/dicom_incoming/archiving.st_X.<epoch> /tmp/dicom_incoming/st_X` (`-T` refuses to nest it if a newer
+     `st_X` exists; archive that one first).
+
+4. **NIfTI converter** (if it was enabled). Step 1 stopped the timer, not
+   a pass already running. Stop that (SIGTERM; the script cleans its
+   scratch and exits), wait for the lock, then uninstall:
+
+   ```bash
+   sudo systemctl stop nifti-convert.service
+   sudo -u radmin flock /home/radmin/.config/dicompress/nifti-converted.lock true   # as radmin: a root-created lock would lock radmin out
+   sudo rm -f /etc/systemd/system/nifti-convert.service \
+              /etc/systemd/system/nifti-convert.timer /usr/local/bin/convert_nifti.py
+   sudo systemctl daemon-reload
+   ```
+
+   Remove the `"nifti"` block from `config.json` (or restore `"$B"/config.json`
+   if nothing else in it changed since). The `dcm2niix` pip package can stay;
+   nothing else imports it.
+
+   **Leftovers from a pass that was killed, not stopped** (e.g. SIGKILL after
+   `TimeoutStopSec`):
+
+   ```bash
+   ls -d /var/tmp/nifti-* 2>/dev/null       # scratch: safe to delete
+   find /mnt/dicom-mirror -mindepth 4 -maxdepth 4 -type d \( -name '*.part' -o -name '*.old' \)
+   ```
+
+   A `*.part` dir is an unfinished copy: delete it. A `X.old` with no `X`
+   beside it is the **only** copy of a session that was being replaced:
+   `mv X.old X`, don't delete it. (`X.old` with `X` present: delete the `.old`.)
+
+   **Outputs on the share** (`<lab>/<word>_study/`, `<lab>/unsorted/`) are
+   harmless to leave. Don't bulk-delete lab subfolders: lab users write there
+   too, and a `*_study/` folder may predate the converter. To remove only what
+   the converter published, list it from the ledger, review the list, then
+   delete (as radmin, the share's mount user):
+
+   ```bash
+   L=~/.config/dicompress/nifti-converted.jsonl
+   python3 - "$L" > ~/nifti-outputs.txt <<'EOF'
+   import json, sys
+   last = {}
+   for line in open(sys.argv[1]):
+       if line.strip():
+           e = json.loads(line); last[e["archive"]] = e   # last line per archive wins
+   print("\n".join(sorted(e["detail"] for e in last.values() if e["status"] == "ok")))
+   EOF
+   less ~/nifti-outputs.txt                   # check: only <lab>/<study>/<3T|7T|unknown-field>/<archive-stem>
+   xargs -d '\n' rm -rf -- < ~/nifti-outputs.txt
+   # then the <3T|7T> and <study> parents of just those paths, if now empty
+   # (rmdir refuses non-empty dirs; other empty folders are left alone)
+   while IFS= read -r d; do rmdir -- "${d%/*}" "${d%/*/*}" 2>/dev/null; done < ~/nifti-outputs.txt
+   mv "$L" "$L.rolled-back-$(date +%Y%m%d)"
+   ```
+
+   Move the ledger aside **only if you deleted the outputs**: a re-deploy
+   trusts it, and would otherwise skip every archive it lists as converted.
+   Session folders lab users have added files to are deleted with the rest,
+   so skim the list for any you want to keep.
+
+5. **Verify** as after the deploy, except new dirs are `st_<timestamp>` again.
+
+## Repository rollback
+
+Revert the merge commit (`git revert -m 1 <merge>`) and push; the server's
+git checkout is only a source, so steps 1–3 above are what change production.

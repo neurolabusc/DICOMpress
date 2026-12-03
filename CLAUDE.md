@@ -4,17 +4,40 @@
 
 Two cooperating processes:
 
-1. `start_storescp.sh` runs `storescp` (DCMTK) listening on AET `PY_STORE_SCP`,
-   port 11112, writing incoming DICOMs into `/tmp/dicom_incoming/<study>/`.
-2. On End-Of-Study (5s of silence), storescp invokes
-   `archive_study.py <study-dir>` via `--exec-on-eostudy`. The Python side
-   reads metadata from the first DICOM, tar+zstd-compresses the study,
-   deletes the temp dir, and optionally mirrors the archive to a remote
-   SSH/SCP target and/or a locally-mounted SMB share (each configured
-   independently in `config.json`).
+1. `storescp` (DCMTK) listens on AET `PY_STORE_SCP`, port 11112, writing
+   incoming DICOMs into `/tmp/dicom_incoming/<study>/`.
+2. Once a study is complete, `archive_study.py <study-dir>` reads metadata
+   from the first DICOM, tar+zstd-compresses the study, deletes the temp
+   dir, and optionally mirrors the archive to a remote SSH/SCP target
+   and/or a locally-mounted SMB share (each configured independently in
+   `config.json`).
 
-`archive_study.py` is invoked **once per study** as a fresh process, so
-module-level code (config load, BASE_DIR resolution) runs every time.
+How step 2 gets triggered depends on the launch mode:
+
+- **systemd mode** (`systemd/`, production): `storescp.service` runs
+  storescp with `--fork` so a stalled peer can't block other scanners.
+  DCMTK refuses `--fork` with `--exec-on-eostudy`, so
+  `archive-watcher.timer` runs `scripts/archive-watcher.sh` every minute;
+  it hands any `st_*` dir quiet for `QUIET_SECONDS` (90) to
+  `archive_study.py`, serialised by a flock in `/var/lib/archive-watcher`.
+  It first renames the dir to `archiving.<name>.<epoch>`: storescp reuses
+  `st_<StudyInstanceUID>`, so without the rename a series arriving
+  mid-archive lands in the dir that `archive_study.py` then rmtrees (data
+  loss). A leftover `archiving.*` dir means that study's archive run failed
+  and needs a human; it's outside `st_*`, so it is never retried in a loop.
+  Don't drop the rename.
+  Keep `QUIET_SECONDS` > storescp `--dimse-timeout` (60), or a peer that
+  pauses mid-association gets its study archived and deleted under it.
+  Keep `--sort-on-study-uid` (dir `st_<StudyInstanceUID>`): with `--fork`,
+  `--sort-conc-studies` gives each association its own dir (verified), so
+  a study sent over several associations would become several archives.
+- **cron mode** (`start_storescp.sh`, macOS / single scanner): storescp
+  runs single-process and calls `archive_study.py` itself via
+  `--exec-on-eostudy` after 5 s of silence.
+
+Either way `archive_study.py` is invoked **once per study** as a fresh
+process, so module-level code (config load, BASE_DIR resolution) runs
+every time.
 
 ## Fallback semantics — note the deliberate asymmetry
 
@@ -106,9 +129,10 @@ the same study.
 - `/etc/init.d/` may be regenerated at boot on appliance OSes (e.g. ASUSTOR
   ADM). For mirror-target setup that needs persistence, use vendor-specific
   hooks like `/usr/local/etc/init.d/*.sh` (sourced by `rcS.pluginsfs` on ADM).
-- The script is run via `--exec-on-eostudy` as a fresh process per study,
-  so changes to `config.json` take effect on the next study. No restart
-  of `storescp` needed.
+- The script is run as a fresh process per study (by the watcher timer or
+  by `--exec-on-eostudy`), so changes to `config.json` or a newly copied
+  `archive_study.py` take effect on the next study. No restart of
+  `storescp` needed.
 - Old archives (pre-flatten) have an `st_<timestamp>/` wrapper directory
   inside the tar; new ones extract files at the archive root. The change
   was deliberate — don't reintroduce the wrapper. Both layouts coexist
@@ -131,11 +155,16 @@ the same study.
 Captured here so a future AI assistant clearing context isn't surprised:
 
 - **Receiver host**: Ubuntu 24.04 (codoitrcdatahub-mp15 / `cosomc-mp15dicom`),
-  service account `radmin`, venv at `/home/radmin/DICOMpress-venv`,
-  scripts deployed at `/usr/local/bin/{start_storescp.sh,archive_study.py}`,
-  log at `/home/radmin/storescp.log` (ISO-8601 timestamped), `@reboot`
-  cron line in radmin's crontab. `base_dir: "/home"` in config so
-  archives land at `/home/<PatientID>/`.
+  service account `radmin` (group `dicomusers`), venv at
+  `/home/radmin/DICOMpress-venv`, scripts deployed at
+  `/usr/local/bin/{archive_study.py,teams_notifier.py,archive-watcher.sh}`
+  (root-owned, 755). Runs in **systemd mode** (see Architecture): units
+  from `systemd/` installed in `/etc/systemd/system/`, logs in the journal
+  (`journalctl -u storescp -u archive-watcher`). The old `@reboot
+  start_storescp.sh` crontab line is commented out on purpose; the only
+  live cron entry is the `*/15` `--retry-mirrors` pass from the README,
+  which appends to `/home/radmin/storescp.log`. `base_dir: "/home"` in
+  config so archives land at `/home/<PatientID>/`.
 - **Active mirror**: SMB only. `/etc/cifs-creds-dicompress` (mode 600,
   root:root) feeds `/etc/fstab`'s mount of `//codoitrcdatahub.ds.sc.edu/rorden_test`
   at `/mnt/dicom-mirror`. `_netdev,nofail,x-systemd.automount` so the
@@ -163,6 +192,9 @@ Captured here so a future AI assistant clearing context isn't surprised:
 
 ## Teams notifications (optional)
 
+- `scripts/convert_nifti.py` — timer-driven dcm2niix of lab-folder archives
+  into `<lab>/<word>_study/<3T|7T>/<archive-stem>/`; imports `CONFIG` from
+  `archive_study.py`, so deploy alongside it.
 - `scripts/teams_notifier.py` posts Legacy-MessageCard webhooks:
   `TEAMS_WEBHOOK_ERROR` on archive failure, `TEAMS_WEBHOOK_LOG` as a transfer
   log with two entries per archive: `Received:` (posted in `process_study`
@@ -210,14 +242,40 @@ Captured here so a future AI assistant clearing context isn't surprised:
   send real identifiers; don't add more tag values to the log payload
   casually.
 
+## NIfTI conversion (convert_nifti.py)
+
+- Separate timer (`systemd/nifti-convert.*`), not a step in
+  `process_study`. dcm2niix on a big study takes minutes; it must never sit
+  inside the archive-watcher flock or delay storescp. Don't fold it in.
+- Reads archives **back from the SMB lab folders**, not the local copy:
+  the lab folder is the routing authority (same `lab` substring rule as
+  `mirror_to_smb`), and a backfill of existing archives comes free.
+- Study routing uses the **raw** `StudyDescription`, not `sanitize()`'d,
+  because sanitize maps `_` to `-` and would destroy the `_study` suffix.
+  The matched word must pass `STUDY_WORD_RE` (one plain path component);
+  keep that guard.
+- `tar.extract(member, filter="data")` (per member, for the `max_extract_gb`
+  cap) is the path-traversal guard for archives
+  on a share other people can write to. Don't drop the filter.
+- Ledger `nifti-converted.jsonl` is append-only, last line per archive
+  wins, keyed on path + size + mtime. Failures alert once and are skipped
+  until `--retry-failed`; don't make them retry (and re-alert) every tick.
+- Publish via `<dest>.part` + rename, same reason as the SMB mirror.
+- dcm2niix comes from the `dcm2niix` PyPI wheel in the venv (`dcm2niix.bin`),
+  so it upgrades with `pip install -U`; config `"dcm2niix"` overrides, PATH is
+  the last resort.
+
 ## Files
 
 - `scripts/archive_study.py` — the Python side, run per study; also
   `--retry-mirrors` for cron/manual draining of the mirror retry queue.
 - `scripts/teams_notifier.py` — optional Teams webhook alerts (stdlib only),
   imported by `archive_study.py`; deploy the two files together.
-- `scripts/start_storescp.sh` — launches storescp; `PYTHON_BIN`/`STORES_BIN`
+- `scripts/start_storescp.sh` — cron-mode launcher; `PYTHON_BIN`/`STORES_BIN`
   are absolute paths edited at install time.
+- `scripts/archive-watcher.sh` + `systemd/*.{service,timer}` — systemd-mode
+  launcher and end-of-study watcher (production). `archive-watcher.conf.example`
+  lists the watcher's overridable knobs.
 - `scripts/config.example.json` — template for `~/.config/dicompress/config.json`.
 - `DICOMs/MR.dcm` — single demo DICOM (PatientID=crlab) for the README's
   Testing section.
@@ -225,3 +283,5 @@ Captured here so a future AI assistant clearing context isn't surprised:
   reboot semantics, the real-world traps we hit during deployment).
   README has a brief summary; SMB.md is the reference.
 - `docs/asustor-mirror.md` — same role for the SSH-mirror-to-ASUSTOR path.
+- `docs/deploy-rollback.md` — production upgrade with a pre-deploy snapshot
+  and the rollback procedure. Update it when a deploy changes server files.

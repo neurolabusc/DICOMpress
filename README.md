@@ -111,16 +111,40 @@ sudo cp ./scripts/archive_study.py  /usr/local/bin/
 sudo cp ./scripts/teams_notifier.py /usr/local/bin/   # imported by archive_study.py
 ```
 
-### Step 7 — Auto-start on reboot (cron)
+### Step 7 — Auto-start on reboot
+
+Two options. **systemd (Linux, recommended)** runs `storescp --fork` so one
+stalled scanner can never block the others, and a one-minute timer archives
+each study once its directory has been quiet for 90 s (longer than storescp's
+60 s DIMSE timeout, so a paused transfer isn't archived half-way). DCMTK refuses
+`--fork` together with `--exec-on-eostudy`, which is why end-of-study
+detection lives in `archive-watcher.sh` rather than inside storescp.
+`start_storescp.sh` is not used in this mode.
+
+```bash
+sudo cp ./scripts/archive-watcher.sh /usr/local/bin/
+sudo cp ./systemd/storescp.service ./systemd/archive-watcher.service ./systemd/archive-watcher.timer /etc/systemd/system/
+# if your service account or venv differs from radmin's: edit User=/Group= and the python path in the
+# units, and ARCHIVE_CMD in /usr/local/etc/archive-watcher.conf (see systemd/archive-watcher.conf.example)
+sudo systemctl daemon-reload
+sudo systemctl enable --now storescp.service archive-watcher.timer
+systemctl status storescp.service archive-watcher.timer
+journalctl -u storescp -u archive-watcher -f      # live log
+```
+
+Watcher knobs (quiet period, staging dir, studies per tick, dry run) can be
+overridden in `/usr/local/etc/archive-watcher.conf`; see
+`systemd/archive-watcher.conf.example`. Upgrading a receiver that already
+runs systemd mode: snapshot, deploy and roll back per
+[docs/deploy-rollback.md](docs/deploy-rollback.md).
+
+**cron (macOS, or a single-scanner workstation)** keeps the original
+single-process design, where storescp itself calls `archive_study.py` at
+end of study:
 
 ```bash
 (crontab -l 2>/dev/null; echo "@reboot /bin/bash /usr/local/bin/start_storescp.sh") | crontab -
-```
-
-Verify the entry was added:
-
-```bash
-crontab -l
+crontab -l   # verify
 ```
 
 ## macOS-specific: Full Disk Access
@@ -474,6 +498,59 @@ Teams error so you know to handle that archive by hand. The queue file is
 plain text — inspect it with `cat`, or delete a line to abandon a retry.
 
 
+## Optional: convert lab-folder archives to NIfTI
+
+`scripts/convert_nifti.py` turns each `.tar.zst` that the SMB mirror put in
+a lab folder into NIfTI + BIDS JSON sidecars with
+[dcm2niix](https://github.com/rordenlab/dcm2niix), sorted by study and
+field strength:
+
+```
+<mount>/<xxxlab>/<word>_study/<3T|7T>/<archive name minus .tar.zst>/*.nii.gz, *.json
+```
+
+- **Study folder**: the first word of `StudyDescription` (split on spaces
+  or `^`) that ends in `_study`, lower-cased: `RordenLab Aphasia_STUDY`
+  and `RordenLab^aphasia_study` both go to `aphasia_study/`. No such word
+  goes to `unsorted/`.
+- **Scanner folder**: `MagneticFieldStrength` (0018,0087) ~3 is `3T/`,
+  ~7 is `7T/` (Siemens 7T reports 6.98); anything else is `unknown-field/`.
+- Only lab folders (name contains `lab`, as for SMB routing) are
+  scanned; `guest/` is not. Archives stay where they are.
+
+It runs on its own systemd timer 5 minutes after the previous run ends (so
+long runs never stack), separate from
+reception and archiving, at low CPU/IO priority. It unpacks each archive to
+local scratch, converts, then publishes with a `.part` rename so nobody
+browsing the share sees a half-written session. Converted archives are
+recorded in `~/.config/dicompress/nifti-converted.jsonl` and never redone
+(a replaced archive, with a new size or mtime, is converted again). A
+failed conversion posts one `TEAMS_WEBHOOK_ERROR` alert and is skipped on
+later runs until you fix it and run `convert_nifti.py --retry-failed`;
+successes post `Converted: …` to `TEAMS_WEBHOOK_LOG`.
+
+Setup (needs the SMB mirror configured):
+
+```bash
+/home/radmin/DICOMpress-venv/bin/pip install -r scripts/requirements.txt   # includes dcm2niix (bundled binary)
+sudo cp scripts/convert_nifti.py /usr/local/bin/ && sudo chmod 755 /usr/local/bin/convert_nifti.py
+# add to ~/.config/dicompress/config.json (all keys optional):
+#   "nifti": {"work_dir": "/var/tmp", "max_per_run": 10}
+#   ("dcm2niix": "/path/to/dcm2niix" overrides the venv copy, e.g. to test a dev build)
+#   ("max_extract_gb": 50 caps an archive's unpacked size in work_dir)
+/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/convert_nifti.py --dry-run   # preview routing
+sudo cp systemd/nifti-convert.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now nifti-convert.timer
+journalctl -u nifti-convert -f
+```
+
+The first run backfills every existing lab-folder archive, `max_per_run` per
+tick. dcm2niix arguments default to `-z y -b y -ba y -f %p_%s` (gzip,
+BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
+`"args": [...]` in the `nifti` block. To convert specific archives by hand
+(always redoes them): `convert_nifti.py /mnt/dicom-mirror/rordenlab/X.tar.zst`.
+
+
 ## Project layout
 
 ```
@@ -486,12 +563,22 @@ plain text — inspect it with `cat`, or delete a line to abandon a retry.
 ├── schematic.png                # diagram embedded at the top of the README
 ├── DICOMs/                      # one demo DICOM (PatientID=crlab) for `Testing`
 ├── docs/
-│   └── asustor-mirror.md        # ASUSTOR ADM specifics for the SSH-mirror target
+│   ├── asustor-mirror.md        # ASUSTOR ADM specifics for the SSH-mirror target
+│   └── deploy-rollback.md       # systemd-mode upgrade: snapshot, deploy, roll back
+├── systemd/                     # Linux service: storescp --fork + archive-watcher timer
+│   ├── storescp.service
+│   ├── archive-watcher.service
+│   ├── archive-watcher.timer
+│   ├── archive-watcher.conf.example
+│   ├── nifti-convert.service
+│   └── nifti-convert.timer
 ├── venv/                        # created by you in Step 2 (gitignored)
 └── scripts/
-    ├── requirements.txt         # pydicom, zstandard
-    ├── start_storescp.sh        # launches storescp, set PYTHON_BIN here
+    ├── requirements.txt         # pydicom, zstandard, dcm2niix
+    ├── start_storescp.sh        # cron mode: launches storescp with --exec-on-eostudy
+    ├── archive-watcher.sh       # systemd mode: archives quiet study dirs (run by the timer)
     ├── archive_study.py         # sorts & compresses each completed study
+    ├── convert_nifti.py         # dcm2niix lab-folder archives into <study>/<3T|7T>/ (timer)
     ├── teams_notifier.py        # optional Microsoft Teams webhook alerts
     └── config.example.json      # template for ~/.config/dicompress/config.json
 ```
@@ -514,8 +601,10 @@ sudo -u mradmin /home/mradmin/DICOMpress-venv/bin/pip install pydicom zstandard
 # then point start_storescp.sh's PYTHON_BIN at /home/mradmin/DICOMpress-venv/bin/python3
 ```
 
-**2. Auto-start under that account.** Add `@reboot` to the service user's
-own crontab (not root's):
+**2. Auto-start under that account.** With systemd, set `User=` / `Group=`
+in both units and the venv path in `archive-watcher.sh` (or its conf file)
+to the service account, then enable as in Step 7. For the cron variant, add
+`@reboot` to the service user's own crontab (not root's):
 
 ```bash
 sudo -u mradmin crontab -l 2>/dev/null > /tmp/cron
@@ -548,6 +637,7 @@ each lab user's Samba home.
 | `Permission denied` writing to home dir | macOS Full Disk Access | See macOS section above |
 | `storescp: command not found` | DCMTK not installed or not on PATH | Reinstall DCMTK; confirm with `which storescp` |
 | cron job doesn't run | cron daemon not running | macOS: `sudo cron` is started on demand. Linux: `systemctl status cron` |
+| Studies pile up under `/tmp/dicom_incoming` (systemd mode) | `archive-watcher.timer` not running; an `archiving.st_*` dir is a study whose archive run failed | `systemctl status archive-watcher.timer`; `journalctl -u archive-watcher`; fix the cause, then `mv -T /tmp/dicom_incoming/archiving.st_X.<epoch> /tmp/dicom_incoming/st_X` to retry that study |
 | Archive lands in `~/guest/` despite a matching local user folder | `~/<PatientID>/` doesn't exist or wasn't readable when the script ran | Confirm the folder exists; on macOS check Full Disk Access. (Falling through to `~/guest/` is *expected* when no matching folder exists — see the Testing section.) |
 | `SSH mirror: could not resolve remote directory …` | Host unreachable, key not installed, or no folder named `<PatientID>` or `guest` under any of `REMOTE_HOME_ROOTS` | Test with `ssh -o BatchMode=yes -p <port> <user>@<host> true`; (re)install pubkey per the SSH section; check `/volume1/home`, `/home`, `/Users` for the expected folder |
 | `SSH mirror: scp failed; skipping chmod.` | Network blip, or admin lacks write access to the resolved folder | Re-run the `chgrp administrators && chmod 2775` step on that folder |

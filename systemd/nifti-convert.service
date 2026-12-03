@@ -1,0 +1,18 @@
+[Unit]
+Description=Convert archived studies in the SMB lab folders to NIfTI (dcm2niix)
+After=remote-fs.target
+
+[Service]
+Type=oneshot
+User=radmin
+Group=dicomusers
+EnvironmentFile=-/home/radmin/.config/dicompress/.env
+ExecStart=/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/convert_nifti.py
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nifti-convert
+# Up to max_per_run studies: read back from SMB, dcm2niix, copy out.
+TimeoutStartSec=3600
+# dcm2niix is CPU-heavy; never compete with storescp or the archiver.
+Nice=10
+IOSchedulingClass=idle
