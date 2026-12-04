@@ -1,0 +1,11 @@
+[Unit]
+Description=Check every minute for completed DICOM studies to archive
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=archive-watcher.service
+
+[Install]
+WantedBy=timers.target

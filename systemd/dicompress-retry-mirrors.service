@@ -1,0 +1,13 @@
+[Unit]
+Description=Retry queued DICOMpress SMB/SSH mirror copies
+After=remote-fs.target
+
+[Service]
+Type=oneshot
+User=radmin
+Group=dicomusers
+# Webhook URLs come from the environment, like the other units.
+EnvironmentFile=-/home/radmin/.config/dicompress/.env
+ExecStart=/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/archive_study.py --retry-mirrors
+SyslogIdentifier=retry-mirrors
+TimeoutStartSec=1800

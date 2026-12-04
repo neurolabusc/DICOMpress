@@ -1,0 +1,18 @@
+[Unit]
+Description=Archive completed DICOM studies out of the storescp staging directory
+Documentation=man:storescp(1)
+After=remote-fs.target
+
+[Service]
+Type=oneshot
+User=radmin
+Group=dicomusers
+EnvironmentFile=-/home/radmin/.config/dicompress/.env
+# Creates /var/lib/archive-watcher owned by User=; radmin can't mkdir it itself.
+StateDirectory=archive-watcher
+ExecStart=/usr/local/bin/archive-watcher.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=archive-watcher
+# tar + zstd + SMB copy of a large study; generous but not unbounded.
+TimeoutStartSec=1800

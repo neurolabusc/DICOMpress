@@ -1,0 +1,40 @@
+# /usr/local/etc/dicom-monitor.conf -- optional tuning for dicom-monitor.sh.
+# Sourced as bash (keep it root-owned, mode 644). Holds no addresses and no
+# secrets: those come from the environment (dicom-monitor.env.example).
+# Every value below is the built-in default.
+
+#SCP_PORT=11112
+#SCP_AEC=PY_STORE_SCP           # called AE title of the receiver
+#SCP_AET=MONITOR                # our calling AE title
+
+# storescp --fork (systemd mode) never makes peers queue behind a busy
+# association, so 0 is the accurate setting there; 1 matches the old
+# single-process receiver and skips probing while a peer is connected.
+#SCP_SINGLE_PROCESS=1
+
+# Restart storescp on the wedge signature (queued connections, nothing served).
+#AUTO_RESTART_ENABLED=0
+#RESTART_COMMAND="systemctl restart storescp"
+#RESTART_CONFIRMATIONS=2
+#RESTART_MIN_INTERVAL_MINUTES=30
+#RESTART_MAX_PER_DAY=4
+
+#BUSY_MAX_MINUTES=30
+#ACCEPT_QUEUE_WARN=5
+#CLOSE_WAIT_WARN=10
+#CLOSE_WAIT_BYTES_WARN=32768
+#FAIL_CONFIRMATIONS=1
+#REMOTE_SCU_STALE_HOURS=12
+#REMOTE_SCU_QUIET_ENABLED=0
+#QUIET_START_HOUR=19
+#QUIET_END_HOUR=7
+
+#WEBHOOK_STYLE=teams            # teams (Adaptive Card) | teams_legacy | slack | raw | ntfy
+#REPEAT_ALERT_MINUTES=60
+#WEBHOOK_MIN_INTERVAL_MINUTES=10
+#WEBHOOK_MAX_PER_DAY=60
+#PING_COUNT=3
+#PING_TIMEOUT=5
+#ECHOSCU_TIMEOUT=15
+#LOG_DIR=/var/log/dicom-monitor
+#STATE_DIR=/var/lib/dicom-monitor

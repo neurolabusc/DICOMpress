@@ -1,0 +1,10 @@
+[Unit]
+Description=5 minutes after the previous run ends, convert new lab-folder archives to NIfTI
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+Unit=nifti-convert.service
+
+[Install]
+WantedBy=timers.target
