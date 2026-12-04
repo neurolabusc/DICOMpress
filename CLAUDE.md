@@ -273,7 +273,10 @@ Captured here so a future AI assistant clearing context isn't surprised:
 - Study routing uses the **raw** `StudyDescription`, not `sanitize()`'d,
   because sanitize maps `_` to `-` and would destroy the `_study` suffix.
   The matched word must pass `STUDY_WORD_RE` (one plain path component);
-  keep that guard.
+  keep that guard. The timer converts **only** `_study` archives: names
+  without `-study` (sanitize's form of `_study`) are skipped unopened, and a
+  name match whose raw tag has no `_study` word is ledgered `skipped`.
+  Archives named on the command line still convert, into `unsorted/`.
 - `tar.extract(member, filter="data")` (per member, for the `max_extract_gb`
   cap) is the path-traversal guard for archives
   on a share other people can write to. Don't drop the filter.

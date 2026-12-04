@@ -9,9 +9,11 @@ publishes the result to
 
 - **Study folder**: the first whitespace- or '^'-separated word of the raw
   StudyDescription (0008,1030) that ends in `_study` (case-insensitive),
-  lower-cased, with the `_study` suffix dropped (`COMPASS_study` -> `compass`). Siemens writes StudyDescription as `Region^Protocol`, hence
+  lower-cased, with the `_study` suffix dropped (`COMPASS_study` -> `compass`).
+  The timer scan skips archives with no such word (recorded as `skipped`);
+  an archive named on the command line goes to `UNSORTED_FOLDER` instead. Siemens writes StudyDescription as `Region^Protocol`, hence
   '^'. Uses the raw tag, not archive_study.sanitize(), because sanitize()
-  maps '_' to '-'. No such word -> `UNSORTED_FOLDER`.
+  maps '_' to '-'.
 - **Field folder**: MagneticFieldStrength (0018,0087) rounded: ~3 -> `3T`,
   ~7 -> `7T`; anything else or missing -> `unknown-field`.
 - **Session folder**: the archive file name minus `.tar.zst`, which already
@@ -159,10 +161,16 @@ def destination_for(archive, study_desc, field):
     return archive.parent / study_folder(study_desc) / field_folder(field) / stem
 
 
-def convert(archive, dry_run=False):
-    """Convert one archive. Returns the published dir. Raises on failure.
-    An existing destination is replaced, never trusted: anyone who can write
-    to the share could have created it."""
+class NoStudyWord(Exception):
+    """StudyDescription has no `<word>_study`; the timer scan skips these."""
+
+
+def convert(archive, dry_run=False, require_study=False):
+    """Convert one archive. Returns the published dir. Raises on failure,
+    or NoStudyWord when `require_study` and the description has no
+    `<word>_study` (the timer scan; archives named by hand still go to
+    `unsorted/`). An existing destination is replaced, never trusted: anyone
+    who can write to the share could have created it."""
     scratch_root = NIFTI_CFG.get("work_dir") or None
     with tempfile.TemporaryDirectory(prefix="nifti-", dir=scratch_root) as tmp:
         tmp = Path(tmp)
@@ -172,6 +180,8 @@ def convert(archive, dry_run=False):
         extract_archive(archive, dicom_dir)
 
         study_desc, field = read_metadata(dicom_dir)
+        if require_study and study_folder(study_desc) == UNSORTED_FOLDER:
+            raise NoStudyWord(f"StudyDescription {study_desc!r} has no <word>_study")
         dest = destination_for(archive, study_desc, field)
         if dry_run:
             return dest
@@ -251,15 +261,21 @@ def _already_handled(archive, ledger, retry_failed):
     st = archive.stat()
     if (e.get("size"), e.get("mtime")) != (st.st_size, int(st.st_mtime)):
         return False  # archive replaced since; convert the new one
-    return e.get("status") == "ok" or not retry_failed
+    return e.get("status") in ("ok", "skipped") or not retry_failed
 
 
-def process(archive, dry_run):
+def process(archive, dry_run, require_study=False):
     try:
         # Stat before converting: if the archive is replaced mid-run, the
         # ledger keeps the old identity and the next run converts the new one.
         st = archive.stat()
-        dest = convert(archive, dry_run=dry_run)
+        dest = convert(archive, dry_run=dry_run, require_study=require_study)
+    except NoStudyWord as e:
+        # Not a failure: recorded so later scans don't unpack it again.
+        print(f"{'DRY RUN: would skip' if dry_run else 'Skipped'} {archive.name}: {e}")
+        if not dry_run:
+            _record(archive, st, "skipped", e)
+        return True
     except Exception as e:
         msg = f"NIfTI conversion failed for {archive}: {type(e).__name__}: {e}"
         print(msg)
@@ -356,6 +372,12 @@ def main():
         for archive in sorted(lab.glob("*.tar.zst")):
             if archive.stat().st_mtime < cutoff_ts:
                 continue  # on the share before convert_from
+            # Only studies named `<word>_study` are converted on the timer.
+            # sanitize() turns that `_` into `-` in the archive name, so a
+            # name without "-study" can't qualify: skip it without unpacking.
+            # A name with it is checked properly against the raw tag inside.
+            if "-study" not in archive.name.lower():
+                continue
             if _already_handled(archive, ledger, args.retry_failed):
                 continue
             if budget <= 0 and not args.dry_run:
@@ -365,7 +387,7 @@ def main():
                 print(f"SMB mount {mount} went away; stopping.")
                 return 1
             budget -= 1
-            failures += not process(archive, args.dry_run)
+            failures += not process(archive, args.dry_run, require_study=True)
     return 1 if failures else 0
 
 

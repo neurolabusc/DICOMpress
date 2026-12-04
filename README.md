@@ -517,8 +517,9 @@ field strength:
 - **Study folder**: the first word of `StudyDescription` (split on spaces
   or `^`) that ends in `_study`, lower-cased and without the `_study`:
   `RordenLab Aphasia_STUDY` and `RordenLab^aphasia_study` both go to
-  `aphasia/`. No such word
-  goes to `unsorted/`.
+  `aphasia/`. Archives with no
+  such word are **skipped** by the timer (recorded as `skipped`, never
+  unpacked again); one named on the command line goes to `unsorted/`.
 - **Scanner folder**: `MagneticFieldStrength` (0018,0087) ~3 is `3T/`,
   ~7 is `7T/` (Siemens 7T reports 6.98); anything else is `unknown-field/`.
 - Only lab folders (name contains `lab`, as for SMB routing) are
