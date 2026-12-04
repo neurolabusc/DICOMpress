@@ -288,6 +288,9 @@ Captured here so a future AI assistant clearing context isn't surprised:
   and the DICOMs deleted first, so nothing converted stays on the receiver's
   disk. Each scan, under the lock, removes `nifti-XXXXXXXX` scratch dirs of
   our uid left by a killed run. Don't go back to `copytree`.
+- `nifti-convert.service` has `MemoryHigh=8G` (soft: reclaim + throttle, no
+  kill). A 20 GB study peaked at 15.6 GB, mostly page cache, on a 31 GB
+  host with ZFS. Don't swap it for `MemoryMax`.
 - dcm2niix comes from the `dcm2niix` PyPI wheel in the venv (`dcm2niix.bin`),
   so it upgrades with `pip install -U`; config `"dcm2niix"` overrides, PATH is
   the last resort.

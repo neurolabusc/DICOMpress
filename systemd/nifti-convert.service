@@ -16,3 +16,8 @@ TimeoutStartSec=3600
 # dcm2niix is CPU-heavy; never compete with storescp or the archiver.
 Nice=10
 IOSchedulingClass=idle
+# Soft cap: above this the kernel reclaims the run's file cache (20+ GB of
+# scratch for a big study) and throttles it, so a large conversion can't
+# crowd out storescp or the ZFS ARC. Never kills it; a hard MemoryMax would
+# turn a slow conversion into a failed one.
+MemoryHigh=8G
