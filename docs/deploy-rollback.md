@@ -119,7 +119,7 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
    `TimeoutStopSec`):
 
    ```bash
-   ls -d /var/tmp/nifti-* 2>/dev/null       # scratch: safe to delete
+   ls -d /var/tmp/nifti-* 2>/dev/null       # scratch: safe to delete (the converter also clears it on its next run)
    find /mnt/dicom-mirror -mindepth 4 -maxdepth 4 -type d \( -name '*.part' -o -name '*.old' \)
    ```
 

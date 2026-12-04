@@ -521,7 +521,10 @@ field strength:
 It runs on its own systemd timer 5 minutes after the previous run ends (so
 long runs never stack), separate from
 reception and archiving, at low CPU/IO priority. It unpacks each archive to
-local scratch, converts, then publishes with a `.part` rename so nobody
+local scratch (`work_dir`), converts, deletes the DICOMs, then *moves* the
+NIfTI/JSON to the share (nothing converted stays on the receiver's disk;
+scratch from a killed run is cleared on the next run), publishing with a
+`.part` rename so nobody
 browsing the share sees a half-written session. Converted archives are
 recorded in `~/.config/dicompress/nifti-converted.jsonl` and never redone
 (a replaced archive, with a new size or mtime, is converted again). A
@@ -535,7 +538,8 @@ Setup (needs the SMB mirror configured):
 /home/radmin/DICOMpress-venv/bin/pip install -r scripts/requirements.txt   # includes dcm2niix (bundled binary)
 sudo cp scripts/convert_nifti.py /usr/local/bin/ && sudo chmod 755 /usr/local/bin/convert_nifti.py
 # add to ~/.config/dicompress/config.json (all keys optional):
-#   "nifti": {"work_dir": "/var/tmp", "max_per_run": 10}
+#   "nifti": {"convert_from": "2026-12-04T09:00", "work_dir": "/var/tmp", "max_per_run": 10}
+#   convert_from = deploy time: only archives reaching the share after it are converted
 #   ("dcm2niix": "/path/to/dcm2niix" overrides the venv copy, e.g. to test a dev build)
 #   ("max_extract_gb": 50 caps an archive's unpacked size in work_dir)
 /home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/convert_nifti.py --dry-run   # preview routing
@@ -544,8 +548,11 @@ sudo systemctl daemon-reload && sudo systemctl enable --now nifti-convert.timer
 journalctl -u nifti-convert -f
 ```
 
-The first run backfills every existing lab-folder archive, `max_per_run` per
-tick. dcm2niix arguments default to `-z y -b y -ba y -f %p_%s` (gzip,
+Only archives that reach the share at or after `convert_from` are converted
+(the archive's mtime, i.e. when the SMB mirror copied it); existing archives
+are left alone. The key is required: without it the timer converts nothing.
+To backfill later, set `"convert_from": "all"` (it then works through the
+backlog `max_per_run` per run, one Teams log post per archive). dcm2niix arguments default to `-z y -b y -ba y -f %p_%s` (gzip,
 BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
 `"args": [...]` in the `nifti` block. To convert specific archives by hand
 (always redoes them): `convert_nifti.py /mnt/dicom-mirror/rordenlab/X.tar.zst`.

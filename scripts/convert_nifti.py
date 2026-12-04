@@ -23,6 +23,13 @@ reception and archiving: a slow dcm2niix run must never delay storescp or
 the archive watcher. Enabled only when config.json has a "nifti" block
 (it reads the SMB mount point from the "smb" block).
 
+Only archives that landed on the share at or after `convert_from` (config,
+an ISO date/time in server local time, compared with the archive's mtime,
+which is when the SMB mirror copied it) are scanned. Existing archives are
+left alone; `"convert_from": "all"` opts in to a backfill. The key is
+required for scanning, so a deploy can't start a backfill by omission.
+Archives named on the command line ignore it.
+
 State lives in ~/.config/dicompress/nifti-converted.jsonl, one line per
 archive (path, size, mtime, status). A converted archive is never redone.
 A failed one alerts Teams once and is skipped on later runs until
@@ -180,6 +187,7 @@ def convert(archive, dry_run=False):
             raise RuntimeError(f"dcm2niix exit {result.returncode}: {' | '.join(tail)}")
         if not any(out_dir.glob("*.nii*")):
             raise RuntimeError("dcm2niix produced no NIfTI files")
+        shutil.rmtree(dicom_dir)  # done with the DICOMs; free local scratch now
 
         # Atomic publish, same reason as mirror_to_smb's .part rename: a CIFS
         # drop mid-copy must not leave a half-filled session folder that
@@ -188,7 +196,9 @@ def convert(archive, dry_run=False):
         part = dest.with_name(dest.name + ".part")
         if part.exists():
             shutil.rmtree(part)  # left by an earlier interrupted copy
-        shutil.copytree(out_dir, part)
+        # Move, not copy: across filesystems shutil.move copies then deletes
+        # the local source, so nothing converted stays on the receiver's disk.
+        shutil.move(str(out_dir), str(part))
         # rename() can't replace a non-empty dir, so move the old one aside.
         # A .old with no dest is the only copy from a crashed replace: keep it
         # until the new one is in place.
@@ -297,6 +307,21 @@ def main():
         print("Another conversion run is in progress; exiting.")
         return 0
 
+    # Check work_dir before touching any archive: a typo or an unmounted path
+    # would otherwise fail (and ledger + alert) every archive in turn.
+    scratch_root = Path(NIFTI_CFG.get("work_dir") or tempfile.gettempdir())
+    if not scratch_root.is_dir():
+        print(f'"work_dir" {scratch_root} is not a directory; not converting.')
+        return 2
+    # We hold the lock, so any scratch dir of ours still here is from a run
+    # that was killed (SIGKILL, power loss) before TemporaryDirectory cleanup.
+    # Match only tempfile's own names and only our uid: /tmp is shared.
+    for stale in scratch_root.glob("nifti-*"):
+        if re.fullmatch(r"nifti-[a-z0-9_]{8}", stale.name) and stale.is_dir() \
+                and stale.lstat().st_uid == os.getuid():
+            print(f"Removing scratch left by an interrupted run: {stale}")
+            shutil.rmtree(stale)
+
     if args.archives:  # explicit list: always (re)convert
         ok = [process(a.resolve(), args.dry_run) for a in args.archives]
         return 0 if all(ok) else 1
@@ -309,11 +334,28 @@ def main():
         print(f"SMB mount {mount_point or '(unset)'} is not mounted; nothing to convert.")
         return 0
 
+    cutoff = NIFTI_CFG.get("convert_from")
+    if cutoff is None:
+        print(f'No "convert_from" in the "nifti" block of {CONFIG_PATH}; not scanning. '
+              'Set it to the deploy time (e.g. "2026-12-04T09:00") to convert only new '
+              'archives, or to "all" to backfill.')
+        return 2
+    if cutoff == "all":
+        cutoff_ts = 0
+    else:
+        try:
+            cutoff_ts = datetime.fromisoformat(str(cutoff)).timestamp()
+        except ValueError as e:
+            print(f'Bad "convert_from" {cutoff!r} in {CONFIG_PATH}: {e}; not scanning.')
+            return 2
+
     ledger = _read_ledger()
     budget = int(NIFTI_CFG.get("max_per_run", 10))
     failures = 0
     for lab in lab_folders(mount):
         for archive in sorted(lab.glob("*.tar.zst")):
+            if archive.stat().st_mtime < cutoff_ts:
+                continue  # on the share before convert_from
             if _already_handled(archive, ledger, args.retry_failed):
                 continue
             if budget <= 0 and not args.dry_run:

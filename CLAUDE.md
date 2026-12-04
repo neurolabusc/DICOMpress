@@ -249,7 +249,9 @@ Captured here so a future AI assistant clearing context isn't surprised:
   inside the archive-watcher flock or delay storescp. Don't fold it in.
 - Reads archives **back from the SMB lab folders**, not the local copy:
   the lab folder is the routing authority (same `lab` substring rule as
-  `mirror_to_smb`), and a backfill of existing archives comes free.
+  `mirror_to_smb`). A backfill is possible but opt-in: scanning requires
+  `convert_from` (deploy time, or `"all"`). Keep it required; a missing key
+  must not mean "convert everything".
 - Study routing uses the **raw** `StudyDescription`, not `sanitize()`'d,
   because sanitize maps `_` to `-` and would destroy the `_study` suffix.
   The matched word must pass `STUDY_WORD_RE` (one plain path component);
@@ -260,7 +262,11 @@ Captured here so a future AI assistant clearing context isn't surprised:
 - Ledger `nifti-converted.jsonl` is append-only, last line per archive
   wins, keyed on path + size + mtime. Failures alert once and are skipped
   until `--retry-failed`; don't make them retry (and re-alert) every tick.
-- Publish via `<dest>.part` + rename, same reason as the SMB mirror.
+- Publish via `<dest>.part` + rename, same reason as the SMB mirror. The
+  products are *moved* (`shutil.move`, i.e. copy + delete across filesystems)
+  and the DICOMs deleted first, so nothing converted stays on the receiver's
+  disk. Each scan, under the lock, removes `nifti-XXXXXXXX` scratch dirs of
+  our uid left by a killed run. Don't go back to `copytree`.
 - dcm2niix comes from the `dcm2niix` PyPI wheel in the venv (`dcm2niix.bin`),
   so it upgrades with `pip install -U`; config `"dcm2niix"` overrides, PATH is
   the last resort.
