@@ -20,10 +20,11 @@ What a deploy changes on the server:
 
 `archive_study.py` and `teams_notifier.py` are unchanged.
 
-The site monitor (`/usr/local/bin/dicom-monitor.sh`, not in this repo) is
-moved from `/etc/cron.d/dicom-monitor` to a root `dicom-monitor.timer` at the
-same time, so it gets its webhook from the environment like the rest; see
-the snapshot and rollback steps for it.
+The health monitor (`monitor/dicom-monitor.sh` → `/usr/local/bin/`) moves
+from `/etc/cron.d/dicom-monitor` to a root `dicom-monitor.timer`, and its
+addresses move from `/usr/local/etc/dicom-monitor.conf` to `DICOM_MONITOR_*`
+lines in `~/.config/dicompress/.env` (README "Optional: health monitor").
+The snapshot keeps the old script, config and cron file for rollback.
 
 ## 1. Snapshot (before deploying)
 
@@ -38,7 +39,7 @@ sudo cp -a /usr/local/etc/archive-watcher.conf "$B"/ 2>/dev/null   # if present
 sudo cp -a /home/radmin/.config/dicompress/config.json "$B"/
 /home/radmin/DICOMpress-venv/bin/pip freeze | sudo tee "$B"/pip-freeze.txt >/dev/null
 crontab -l | sudo tee "$B"/crontab.radmin >/dev/null
-sudo cp -a /etc/cron.d/dicom-monitor /usr/local/bin/dicom-monitor.sh "$B"/ 2>/dev/null
+sudo cp -a /etc/cron.d/dicom-monitor /usr/local/bin/dicom-monitor.sh /usr/local/etc/dicom-monitor.conf "$B"/ 2>/dev/null
 ls -l "$B"; echo "$B"          # note this path; rollback needs it
 ```
 
@@ -169,6 +170,8 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
    ```bash
    sudo crontab -u radmin "$B"/crontab.radmin                 # restores the */15 --retry-mirrors line
    sudo install -m 644 "$B"/dicom-monitor /etc/cron.d/dicom-monitor
+   sudo install -m 755 "$B"/dicom-monitor.sh /usr/local/bin/
+   sudo install -m 644 "$B"/dicom-monitor.conf /usr/local/etc/
    sudo rm -f /etc/systemd/system/dicompress-retry-mirrors.{service,timer} \
               /etc/systemd/system/dicom-monitor.{service,timer}
    sudo systemctl daemon-reload

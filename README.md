@@ -564,6 +564,39 @@ BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
 (always redoes them): `convert_nifti.py /mnt/dicom-mirror/rordenlab/X.tar.zst`.
 
 
+## Optional: health monitor
+
+`monitor/dicom-monitor.sh` checks the receiver every 5 minutes and posts to
+Teams on a change of state: C-ECHO to each receiver address, the storescp
+process and port, connections stuck in the accept queue or CLOSE-WAIT, a ping
+to each local scanner, a remote sender that blocks ICMP (inferred from its
+sockets), and a ping to a gateway, which on a dual-homed host also keeps an
+idle NIC awake. With `AUTO_RESTART_ENABLED=1` it restarts storescp, but only
+on the signature of a wedged receiver, never mid-transfer. It runs as root
+from `systemd/dicom-monitor.timer`.
+
+Nothing site-specific lives in the script: addresses come from
+`DICOM_MONITOR_*` environment variables, and the webhook URL from
+`TEAMS_WEBHOOK_ERROR`, all in the same `.env` the other units load. The
+config file is optional and only tunes thresholds.
+
+```bash
+sudo install -m 755 monitor/dicom-monitor.sh /usr/local/bin/
+# add the DICOM_MONITOR_* lines from monitor/dicom-monitor.env.example to
+# ~/.config/dicompress/.env with your own addresses
+sudo install -m 644 monitor/dicom-monitor.conf.example /usr/local/etc/dicom-monitor.conf   # optional
+sudo cp systemd/dicom-monitor.service systemd/dicom-monitor.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemd-run --wait --collect --pipe -p EnvironmentFile=/home/radmin/.config/dicompress/.env \
+     -E WEBHOOK_URL_ENV=TEAMS_WEBHOOK_ERROR /usr/local/bin/dicom-monitor.sh --test-alert
+sudo systemctl enable --now dicom-monitor.timer
+sudo /usr/local/bin/dicom-monitor.sh --status     # last state of every check
+```
+
+The monitor finds storescp with `pgrep -f storescp` and never reads the
+staging directory, so it is unaffected by watcher or storescp flag changes.
+With `storescp --fork`, set `SCP_SINGLE_PROCESS=0` in the config file.
+
 ## Project layout
 
 ```
@@ -575,6 +608,7 @@ BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
 ├── .gitignore                   # ignores venv/, *.bak, .DS_Store
 ├── schematic.png                # diagram embedded at the top of the README
 ├── DICOMs/                      # one demo DICOM (PatientID=crlab) for `Testing`
+├── monitor/                     # optional health monitor (dicom-monitor.sh + examples)
 ├── docs/
 │   ├── asustor-mirror.md        # ASUSTOR ADM specifics for the SSH-mirror target
 │   └── deploy-rollback.md       # systemd-mode upgrade: snapshot, deploy, roll back
@@ -585,6 +619,8 @@ BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
 │   ├── archive-watcher.conf.example
 │   ├── dicompress-retry-mirrors.service
 │   ├── dicompress-retry-mirrors.timer
+│   ├── dicom-monitor.service
+│   ├── dicom-monitor.timer
 │   ├── nifti-convert.service
 │   └── nifti-convert.timer
 ├── venv/                        # created by you in Step 2 (gitignored)

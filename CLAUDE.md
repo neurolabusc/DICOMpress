@@ -168,14 +168,20 @@ Captured here so a future AI assistant clearing context isn't surprised:
   Teams webhook URLs from the environment
   (`EnvironmentFile=/home/radmin/.config/dicompress/.env`). `base_dir:
   "/home"` in config so archives land at `/home/<PatientID>/`.
-- **Site monitor (not in this repo)**: `/usr/local/bin/dicom-monitor.sh`,
-  run as root by `dicom-monitor.timer` every 5 min (moved off
-  `/etc/cron.d`). It checks the receiver process/port, restarts storescp
+- **Health monitor** (`monitor/dicom-monitor.sh`, deployed to
+  `/usr/local/bin/`): run as root by `dicom-monitor.timer` every 5 min
+  (moved off `/etc/cron.d`). It checks the receiver process/port, restarts storescp
   on a confirmed wedge, and pings the 172-network gateway as a NIC
   keep-alive. It reads its webhook from the same `.env` via
   `Environment=WEBHOOK_URL_ENV=TEAMS_WEBHOOK_ERROR`. It finds storescp by
   `pgrep -f storescp` and never reads `/tmp/dicom_incoming`, so watcher or
-  storescp flag changes don't affect it; keep it that way.
+  storescp flag changes don't affect it; keep it that way. **No site
+  addresses in the repo** (it is public): receiver/scanner/gateway/remote
+  IPs come only from `DICOM_MONITOR_*` env vars (the .env), never from the
+  script or a committed file; examples use RFC 5737 placeholders. The
+  config file (`/usr/local/etc/dicom-monitor.conf`) is optional and holds
+  tunables only; env vars override it. `GATEWAY_172` in an old config is
+  still read as `GATEWAY`.
 - **Active mirror**: SMB only. `/etc/cifs-creds-dicompress` (mode 600,
   root:root) feeds `/etc/fstab`'s mount of `//codoitrcdatahub.ds.sc.edu/rorden_test`
   at `/mnt/dicom-mirror`. `_netdev,nofail,x-systemd.automount` so the
@@ -295,6 +301,8 @@ Captured here so a future AI assistant clearing context isn't surprised:
   launcher, end-of-study watcher, NIfTI converter and retry-mirrors timer
   (production). `archive-watcher.conf.example`
   lists the watcher's overridable knobs.
+- `monitor/dicom-monitor.sh` (+ `.env.example`, `.conf.example`) — the
+  optional health monitor; addresses and webhook from the environment.
 - `scripts/config.example.json` — template for `~/.config/dicompress/config.json`.
 - `DICOMs/MR.dcm` — single demo DICOM (PatientID=crlab) for the README's
   Testing section.
