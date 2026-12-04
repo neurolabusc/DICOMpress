@@ -480,13 +480,18 @@ with the mirror type, the local archive path and the routing key
 - at the end of **every later study run**, after that study's own
   mirrors, so a share that came back since the last scan gets its backlog
   with no extra setup; and
-- on demand with `archive_study.py --retry-mirrors`, which is what to put
-  in cron for sites where studies are infrequent:
+- on demand with `archive_study.py --retry-mirrors`, which is worth
+  running on a schedule for sites where studies are infrequent. In systemd
+  mode use the bundled timer (every 15 minutes; output in
+  `journalctl -u dicompress-retry-mirrors`):
 
 ```bash
-# retry queued mirrors every 15 minutes (service user's crontab)
-*/15 * * * * /home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/archive_study.py --retry-mirrors >> /home/radmin/storescp.log 2>&1
+sudo cp ./systemd/dicompress-retry-mirrors.service ./systemd/dicompress-retry-mirrors.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now dicompress-retry-mirrors.timer
 ```
+
+  In cron mode, the equivalent is a line in the service user's crontab:
+  `*/15 * * * * /path/to/venv/bin/python3 /usr/local/bin/archive_study.py --retry-mirrors >> ~/storescp.log 2>&1`.
 
 Retry failures only print to the log (the original Teams alert already
 fired, and re-alerting per study while a share is down would be noise);
@@ -578,6 +583,8 @@ BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
 │   ├── archive-watcher.service
 │   ├── archive-watcher.timer
 │   ├── archive-watcher.conf.example
+│   ├── dicompress-retry-mirrors.service
+│   ├── dicompress-retry-mirrors.timer
 │   ├── nifti-convert.service
 │   └── nifti-convert.timer
 ├── venv/                        # created by you in Step 2 (gitignored)

@@ -14,10 +14,16 @@ What a deploy changes on the server:
 | `/etc/systemd/system/archive-watcher.service` | `StateDirectory=archive-watcher` |
 | `/usr/local/bin/archive-watcher.sh` | 90 s quiet period; renames a study to `archiving.<name>.<epoch>` before archiving; no per-study markers; unit shows `failed` when a study fails |
 | `/etc/systemd/system/nifti-convert.{service,timer}`, `/usr/local/bin/convert_nifti.py` | new, optional |
+| `/etc/systemd/system/dicompress-retry-mirrors.{service,timer}` | new; replaces the `*/15 … --retry-mirrors` line in radmin's crontab |
 | venv | `pip install dcm2niix` (new, only used by the converter) |
 | `~/.config/dicompress/config.json` | optional new `"nifti"` block |
 
 `archive_study.py` and `teams_notifier.py` are unchanged.
+
+The site monitor (`/usr/local/bin/dicom-monitor.sh`, not in this repo) is
+moved from `/etc/cron.d/dicom-monitor` to a root `dicom-monitor.timer` at the
+same time, so it gets its webhook from the environment like the rest; see
+the snapshot and rollback steps for it.
 
 ## 1. Snapshot (before deploying)
 
@@ -31,6 +37,8 @@ sudo cp -a /etc/systemd/system/storescp.service \
 sudo cp -a /usr/local/etc/archive-watcher.conf "$B"/ 2>/dev/null   # if present
 sudo cp -a /home/radmin/.config/dicompress/config.json "$B"/
 /home/radmin/DICOMpress-venv/bin/pip freeze | sudo tee "$B"/pip-freeze.txt >/dev/null
+crontab -l | sudo tee "$B"/crontab.radmin >/dev/null
+sudo cp -a /etc/cron.d/dicom-monitor /usr/local/bin/dicom-monitor.sh "$B"/ 2>/dev/null
 ls -l "$B"; echo "$B"          # note this path; rollback needs it
 ```
 
@@ -49,7 +57,7 @@ grep -n QUIET_SECONDS /usr/local/etc/archive-watcher.conf   # delete the line, o
 # from mixing in.
 #   D=DICOMpress-deploy-$(date +%Y%m%d)
 #   ssh radmin@<receiver> "mkdir -p $D"
-#   cd ~/Developer/DICOMpress && scp -r scripts systemd docs radmin@<receiver>:$D/
+#   cd ~/Developer/DICOMpress && scp -r scripts systemd docs DICOMs radmin@<receiver>:$D/
 cd ~/DICOMpress-deploy-YYYYMMDD
 sudo install -m 755 scripts/archive-watcher.sh /usr/local/bin/
 sudo install -m 644 systemd/storescp.service systemd/archive-watcher.service \
@@ -74,7 +82,7 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
 1. **Stop new work and let a running pass finish.**
 
    ```bash
-   sudo systemctl disable --now nifti-convert.timer 2>/dev/null
+   sudo systemctl disable --now nifti-convert.timer dicompress-retry-mirrors.timer dicom-monitor.timer 2>/dev/null
    sudo systemctl stop archive-watcher.timer
    sudo flock /var/lib/archive-watcher/.lock true   # returns once no watcher pass is running
    ```
@@ -156,9 +164,23 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
    Session folders lab users have added files to are deleted with the rest,
    so skim the list for any you want to keep.
 
-5. **Verify** as after the deploy, except new dirs are `st_<timestamp>` again.
+5. **Cron jobs back** (only if the retry and monitor timers were installed):
+
+   ```bash
+   sudo crontab -u radmin "$B"/crontab.radmin                 # restores the */15 --retry-mirrors line
+   sudo install -m 644 "$B"/dicom-monitor /etc/cron.d/dicom-monitor
+   sudo rm -f /etc/systemd/system/dicompress-retry-mirrors.{service,timer} \
+              /etc/systemd/system/dicom-monitor.{service,timer}
+   sudo systemctl daemon-reload
+   ```
+
+   Under cron the monitor gets no environment, so its Teams alerts need
+   `/etc/default/dicom-monitor` (mode 600) with `DICOM_MONITOR_WEBHOOK_URL=…`.
+
+6. **Verify** as after the deploy, except new dirs are `st_<timestamp>` again.
 
 ## Repository rollback
 
-Revert the merge commit (`git revert -m 1 <merge>`) and push; the server's
-git checkout is only a source, so steps 1–3 above are what change production.
+Revert the merge commit (`git revert -m 1 <merge>`) and push. The server
+has no git checkout (deploys are copied with scp), so the steps above are
+what change production.

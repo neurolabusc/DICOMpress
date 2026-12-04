@@ -160,11 +160,22 @@ Captured here so a future AI assistant clearing context isn't surprised:
   `/usr/local/bin/{archive_study.py,teams_notifier.py,archive-watcher.sh}`
   (root-owned, 755). Runs in **systemd mode** (see Architecture): units
   from `systemd/` installed in `/etc/systemd/system/`, logs in the journal
-  (`journalctl -u storescp -u archive-watcher`). The old `@reboot
-  start_storescp.sh` crontab line is commented out on purpose; the only
-  live cron entry is the `*/15` `--retry-mirrors` pass from the README,
-  which appends to `/home/radmin/storescp.log`. `base_dir: "/home"` in
-  config so archives land at `/home/<PatientID>/`.
+  (`journalctl -u storescp -u archive-watcher`). No DICOMpress job runs
+  from cron any more: `--retry-mirrors` runs from
+  `dicompress-retry-mirrors.timer` (every 15 min), and the NIfTI converter
+  from `nifti-convert.timer`. radmin's crontab holds only the old `@reboot
+  start_storescp.sh` line, commented out on purpose. Every unit takes its
+  Teams webhook URLs from the environment
+  (`EnvironmentFile=/home/radmin/.config/dicompress/.env`). `base_dir:
+  "/home"` in config so archives land at `/home/<PatientID>/`.
+- **Site monitor (not in this repo)**: `/usr/local/bin/dicom-monitor.sh`,
+  run as root by `dicom-monitor.timer` every 5 min (moved off
+  `/etc/cron.d`). It checks the receiver process/port, restarts storescp
+  on a confirmed wedge, and pings the 172-network gateway as a NIC
+  keep-alive. It reads its webhook from the same `.env` via
+  `Environment=WEBHOOK_URL_ENV=TEAMS_WEBHOOK_ERROR`. It finds storescp by
+  `pgrep -f storescp` and never reads `/tmp/dicom_incoming`, so watcher or
+  storescp flag changes don't affect it; keep it that way.
 - **Active mirror**: SMB only. `/etc/cifs-creds-dicompress` (mode 600,
   root:root) feeds `/etc/fstab`'s mount of `//codoitrcdatahub.ds.sc.edu/rorden_test`
   at `/mnt/dicom-mirror`. `_netdev,nofail,x-systemd.automount` so the
@@ -275,13 +286,14 @@ Captured here so a future AI assistant clearing context isn't surprised:
 ## Files
 
 - `scripts/archive_study.py` — the Python side, run per study; also
-  `--retry-mirrors` for cron/manual draining of the mirror retry queue.
+  `--retry-mirrors` for timer/cron/manual draining of the mirror retry queue.
 - `scripts/teams_notifier.py` — optional Teams webhook alerts (stdlib only),
   imported by `archive_study.py`; deploy the two files together.
 - `scripts/start_storescp.sh` — cron-mode launcher; `PYTHON_BIN`/`STORES_BIN`
   are absolute paths edited at install time.
 - `scripts/archive-watcher.sh` + `systemd/*.{service,timer}` — systemd-mode
-  launcher and end-of-study watcher (production). `archive-watcher.conf.example`
+  launcher, end-of-study watcher, NIfTI converter and retry-mirrors timer
+  (production). `archive-watcher.conf.example`
   lists the watcher's overridable knobs.
 - `scripts/config.example.json` — template for `~/.config/dicompress/config.json`.
 - `DICOMs/MR.dcm` — single demo DICOM (PatientID=crlab) for the README's
