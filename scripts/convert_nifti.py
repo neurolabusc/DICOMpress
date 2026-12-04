@@ -5,11 +5,11 @@ For every `<mount>/<xxxlab>/*.tar.zst` written by archive_study.py's SMB
 mirror, this unpacks the archive to a local scratch dir, runs dcm2niix, and
 publishes the result to
 
-    <mount>/<xxxlab>/<word>_study/<3T|7T>/<archive-stem>/
+    <mount>/<xxxlab>/<word>/<3T|7T>/<archive-stem>/
 
 - **Study folder**: the first whitespace- or '^'-separated word of the raw
   StudyDescription (0008,1030) that ends in `_study` (case-insensitive),
-  lower-cased. Siemens writes StudyDescription as `Region^Protocol`, hence
+  lower-cased, with the `_study` suffix dropped (`COMPASS_study` -> `compass`). Siemens writes StudyDescription as `Region^Protocol`, hence
   '^'. Uses the raw tag, not archive_study.sanitize(), because sanitize()
   maps '_' to '-'. No such word -> `UNSORTED_FOLDER`.
 - **Field folder**: MagneticFieldStrength (0018,0087) rounded: ~3 -> `3T`,
@@ -88,7 +88,7 @@ STUDY_WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*_study$", re.IGNORECASE)
 def study_folder(study_description):
     for word in re.split(r"[\s^]+", str(study_description or "")):
         if STUDY_WORD_RE.match(word):
-            return word.lower()
+            return word[: -len("_study")].lower()
     return UNSORTED_FOLDER
 
 

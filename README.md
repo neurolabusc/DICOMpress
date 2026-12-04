@@ -506,12 +506,13 @@ a lab folder into NIfTI + BIDS JSON sidecars with
 field strength:
 
 ```
-<mount>/<xxxlab>/<word>_study/<3T|7T>/<archive name minus .tar.zst>/*.nii.gz, *.json
+<mount>/<xxxlab>/<word>/<3T|7T>/<archive name minus .tar.zst>/*.nii.gz, *.json
 ```
 
 - **Study folder**: the first word of `StudyDescription` (split on spaces
-  or `^`) that ends in `_study`, lower-cased: `RordenLab Aphasia_STUDY`
-  and `RordenLab^aphasia_study` both go to `aphasia_study/`. No such word
+  or `^`) that ends in `_study`, lower-cased and without the `_study`:
+  `RordenLab Aphasia_STUDY` and `RordenLab^aphasia_study` both go to
+  `aphasia/`. No such word
   goes to `unsorted/`.
 - **Scanner folder**: `MagneticFieldStrength` (0018,0087) ~3 is `3T/`,
   ~7 is `7T/` (Siemens 7T reports 6.98); anything else is `unknown-field/`.

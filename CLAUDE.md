@@ -193,7 +193,8 @@ Captured here so a future AI assistant clearing context isn't surprised:
 ## Teams notifications (optional)
 
 - `scripts/convert_nifti.py` — timer-driven dcm2niix of lab-folder archives
-  into `<lab>/<word>_study/<3T|7T>/<archive-stem>/`; imports `CONFIG` from
+  into `<lab>/<word>/<3T|7T>/<archive-stem>/` (`<word>_study` in
+  StudyDescription, suffix dropped); imports `CONFIG` from
   `archive_study.py`, so deploy alongside it.
 - `scripts/teams_notifier.py` posts Legacy-MessageCard webhooks:
   `TEAMS_WEBHOOK_ERROR` on archive failure, `TEAMS_WEBHOOK_LOG` as a transfer

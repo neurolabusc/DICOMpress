@@ -127,9 +127,9 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
    beside it is the **only** copy of a session that was being replaced:
    `mv X.old X`, don't delete it. (`X.old` with `X` present: delete the `.old`.)
 
-   **Outputs on the share** (`<lab>/<word>_study/`, `<lab>/unsorted/`) are
+   **Outputs on the share** (`<lab>/<study>/`, `<lab>/unsorted/`) are
    harmless to leave. Don't bulk-delete lab subfolders: lab users write there
-   too, and a `*_study/` folder may predate the converter. To remove only what
+   too, and a folder with a study's name may predate the converter. To remove only what
    the converter published, list it from the ledger, review the list, then
    delete (as radmin, the share's mount user):
 
