@@ -565,6 +565,32 @@ BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
 (always redoes them): `convert_nifti.py /mnt/dicom-mirror/rordenlab/X.tar.zst`.
 
 
+## Optional: back up archives to a second NAS
+
+`scripts/nas_backup.py` copies every `.tar.zst` from the SMB mirror to a
+second mounted share, in the same `<lab>/` and `guest/` layout, hourly from
+`systemd/dicompress-nas-backup.timer`. It is **add-only**
+(`rsync --ignore-existing`, never `--delete`): cleaning up DataHub never
+removes a backup, and an archive already on the NAS is never overwritten.
+Only archives are copied (no NIfTI output, `.part` files, hidden folders or
+lab users' own files). The first run copies everything already on DataHub.
+A failed run alerts `TEAMS_WEBHOOK_ERROR` once (then again on recovery,
+not every hour); a run that copied archives posts one line to
+`TEAMS_WEBHOOK_LOG`.
+
+Mount the NAS share like the SMB mirror (credentials file mode 600,
+`_netdev,nofail,x-systemd.automount`), then:
+
+```bash
+# ~/.config/dicompress/config.json:  "nas_backup": {"mount_point": "/mnt/nas-backup"}
+# optional: "bwlimit_kbps": 50000 to cap the transfer rate
+sudo install -m 755 scripts/nas_backup.py /usr/local/bin/
+/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/nas_backup.py --dry-run | tail -3
+sudo cp systemd/dicompress-nas-backup.service systemd/dicompress-nas-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now dicompress-nas-backup.timer
+journalctl -u dicompress-nas-backup -f
+```
+
 ## Optional: health monitor
 
 `monitor/dicom-monitor.sh` checks the receiver every 5 minutes and posts to
@@ -620,6 +646,8 @@ With `storescp --fork`, set `SCP_SINGLE_PROCESS=0` in the config file.
 │   ├── archive-watcher.conf.example
 │   ├── dicompress-retry-mirrors.service
 │   ├── dicompress-retry-mirrors.timer
+│   ├── dicompress-nas-backup.service
+│   ├── dicompress-nas-backup.timer
 │   ├── dicom-monitor.service
 │   ├── dicom-monitor.timer
 │   ├── nifti-convert.service
@@ -630,6 +658,7 @@ With `storescp --fork`, set `SCP_SINGLE_PROCESS=0` in the config file.
     ├── start_storescp.sh        # cron mode: launches storescp with --exec-on-eostudy
     ├── archive-watcher.sh       # systemd mode: archives quiet study dirs (run by the timer)
     ├── archive_study.py         # sorts & compresses each completed study
+    ├── nas_backup.py            # add-only rsync of DataHub archives to a second NAS (timer)
     ├── convert_nifti.py         # dcm2niix lab-folder archives into <study>/<3T|7T>/ (timer)
     ├── teams_notifier.py        # optional Microsoft Teams webhook alerts
     └── config.example.json      # template for ~/.config/dicompress/config.json

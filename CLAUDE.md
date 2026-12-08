@@ -162,8 +162,9 @@ Captured here so a future AI assistant clearing context isn't surprised:
   from `systemd/` installed in `/etc/systemd/system/`, logs in the journal
   (`journalctl -u storescp -u archive-watcher`). No DICOMpress job runs
   from cron any more: `--retry-mirrors` runs from
-  `dicompress-retry-mirrors.timer` (every 15 min), and the NIfTI converter
-  from `nifti-convert.timer`. radmin's crontab holds only the old `@reboot
+  `dicompress-retry-mirrors.timer` (every 15 min), the NIfTI converter
+  from `nifti-convert.timer`, and the NAS backup from
+  `dicompress-nas-backup.timer`. radmin's crontab holds only the old `@reboot
   start_storescp.sh` line, commented out on purpose. Every unit takes its
   Teams webhook URLs from the environment
   (`EnvironmentFile=/home/radmin/.config/dicompress/.env`). `base_dir:
@@ -295,6 +296,21 @@ Captured here so a future AI assistant clearing context isn't surprised:
   so it upgrades with `pip install -U`; config `"dcm2niix"` overrides, PATH is
   the last resort.
 
+## NAS backup (nas_backup.py)
+
+- Hourly timer (`dicompress-nas-backup.timer`, :20) rsyncs `*.tar.zst`
+  from the SMB mirror mount to `nas_backup.mount_point`, same layout.
+  Source is DataHub, not the receiver's staging or local archives, so it
+  never touches the receive path and gets the `<lab>/` layout for free.
+- **Add-only by design**: `--ignore-existing`, never `--delete`, so a
+  DataHub cleanup or a same-name archive can't remove or overwrite a
+  backup. Don't add `--delete`/`--update`; deletions on the NAS are manual.
+- Filters: hidden paths excluded, only `*.tar.zst` included, empty dirs
+  pruned (so NIfTI trees don't appear as empty folders). rsync's temp-file
+  + rename keeps NAS copies atomic; don't add `--inplace`.
+- Alerts on state change only (state in `nas-backup-state.json`), so an
+  offline NAS posts once, not hourly. rsync exit 24 (vanished files) is OK.
+
 ## Files
 
 - `scripts/archive_study.py` — the Python side, run per study; also
@@ -309,6 +325,8 @@ Captured here so a future AI assistant clearing context isn't surprised:
   lists the watcher's overridable knobs.
 - `monitor/dicom-monitor.sh` (+ `.env.example`, `.conf.example`) — the
   optional health monitor; addresses and webhook from the environment.
+- `scripts/nas_backup.py` — add-only rsync of DataHub archives to a second
+  NAS (timer); imports `CONFIG` from `archive_study.py`.
 - `scripts/config.example.json` — template for `~/.config/dicompress/config.json`.
 - `DICOMs/MR.dcm` — single demo DICOM (PatientID=crlab) for the README's
   Testing section.

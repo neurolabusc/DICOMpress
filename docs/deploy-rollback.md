@@ -15,6 +15,7 @@ What a deploy changes on the server:
 | `/usr/local/bin/archive-watcher.sh` | 90 s quiet period; renames a study to `archiving.<name>.<epoch>` before archiving; no per-study markers; unit shows `failed` when a study fails |
 | `/etc/systemd/system/nifti-convert.{service,timer}`, `/usr/local/bin/convert_nifti.py` | new, optional |
 | `/etc/systemd/system/dicompress-retry-mirrors.{service,timer}` | new; replaces the `*/15 … --retry-mirrors` line in radmin's crontab |
+| `/etc/systemd/system/dicompress-nas-backup.{service,timer}`, `/usr/local/bin/nas_backup.py`, NAS mount in `/etc/fstab` | new, optional; add-only backup to a second NAS |
 | venv | `pip install dcm2niix` (new, only used by the converter) |
 | `~/.config/dicompress/config.json` | optional new `"nifti"` block |
 
