@@ -9,8 +9,9 @@ systemd/dicompress-nas-backup.timer; the first run backfills everything.
 - **Add-only.** `rsync --ignore-existing`, never `--delete`: removing an
   archive from DataHub (a duplicate cleanup, a lab tidying up) never removes
   it from the backup. Deletions on the NAS are manual.
-- **Archives only.** NIfTI output, `.part` files, hidden folders and anything
-  lab users keep in their folders are not copied.
+- **Archives only.** Exactly `<folder>/*.tar.zst`, what the SMB mirror
+  writes. NIfTI output, `.part` files, hidden paths (DataHub's `.snapshot/`)
+  and lab users' own subfolders are never read or copied.
 - **Atomic on the NAS.** rsync writes to a temporary name and renames, so a
   dropped connection never leaves a truncated archive under its real name.
 - **Off the receive path.** It reads DataHub, not the receiver's staging
@@ -95,11 +96,15 @@ def main():
             _report(False, f"{name} {mp or '(unset)'} is not mounted; nothing copied", args.dry_run)
             return 1
 
+    # Exactly what mirror_to_smb writes: <folder>/<archive>.tar.zst, one level
+    # down. Nothing deeper is read, so lab users' own subfolders (some not
+    # readable by this account) are never entered, and hidden paths
+    # (.snapshot/ on DataHub, .DS_Store) never match.
     cmd = [
         "rsync", "--recursive", "--times", "--ignore-existing",
         "--prune-empty-dirs", "--timeout=600",
-        "--exclude=.*",                      # hidden dirs/files (.@…, .DS_Store, scratch)
-        "--include=*/", "--include=*.tar.zst", "--exclude=*",
+        "--exclude=.*",
+        "--include=/*/", "--include=/*/*.tar.zst", "--exclude=*",
         "--out-format=%l %n",                # "<bytes> <path>" per copied file
     ]
     if BACKUP_CFG.get("bwlimit_kbps"):
