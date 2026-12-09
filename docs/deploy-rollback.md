@@ -41,7 +41,7 @@ sudo mkdir -p "$B"
 sudo cp -a /etc/systemd/system/storescp.service \
            /etc/systemd/system/archive-watcher.service \
            /etc/systemd/system/archive-watcher.timer \
-           /usr/local/bin/archive-watcher.sh "$B"/
+           /usr/local/bin/archive-watcher.sh /usr/local/bin/archive_study.py "$B"/
 sudo cp -a /usr/local/etc/archive-watcher.conf "$B"/ 2>/dev/null   # if present
 sudo cp -a /home/radmin/.config/dicompress/config.json "$B"/
 /home/radmin/DICOMpress-venv/bin/pip freeze | sudo tee "$B"/pip-freeze.txt >/dev/null
@@ -112,7 +112,7 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
    B=/var/backups/dicompress-YYYYMMDD-HHMMSS
    sudo install -m 644 "$B"/storescp.service "$B"/archive-watcher.service \
                        "$B"/archive-watcher.timer /etc/systemd/system/
-   sudo install -m 755 "$B"/archive-watcher.sh /usr/local/bin/
+   sudo install -m 755 "$B"/archive-watcher.sh "$B"/archive_study.py /usr/local/bin/
    [ -f "$B"/archive-watcher.conf ] && sudo install -m 644 "$B"/archive-watcher.conf /usr/local/etc/
    sudo systemctl daemon-reload
    sudo systemctl restart storescp.service       # scanner idle, as for the deploy
