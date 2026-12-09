@@ -275,8 +275,9 @@ Captured here so a future AI assistant clearing context isn't surprised:
 - `process_study` compares the incoming files' SOP Instance UIDs (from the
   storescp file name `<modality>.<SOPInstanceUID>`, no DICOM parsing) with
   records in `seen/<StudyInstanceUID>/<sha256(archive path)[:32]>.uids` (line 1
-  `# <archive path>`, line 2 `# key ["<PatientID>", "<StudyDescription>"]`
-  (raw tags, JSON: sanitize() would make `ABC_DEF` and `ABC-DEF` one key),
+  `# <archive path>`, line 2 `# key [<ARCHIVE_KEY_TAGS values>]`: every tag behind the archive's
+  folder and name, raw, JSON (sanitize() would make `ABC_DEF` and `ABC-DEF`
+  one key),
   then one UID per line, 0600, written atomically). Only
   records with the same key count: a re-send that fixes the tags must
   archive again. (Creating `~/<PatientID>/` after a guest/ archive does not
@@ -290,8 +291,9 @@ Captured here so a future AI assistant clearing context isn't surprised:
   filesystem has no hard links, an O_EXCL placeholder then `os.replace`). Never write the final name directly: a
   partial file there would match a stale record and swallow a good re-send.
   A failed record write alerts but doesn't stop the mirrors.
-- A record counts only while its archive exists and is not newer than the
-  record (so a later archive reusing a deleted one's name isn't vouched for);
+- A record counts only while its archive exists with the mtime stamped on
+  the record (`os.utime`; not the record's write time, which a NAS clock
+  would skew), so a later archive reusing a deleted one's name isn't vouched for;
   deleting a bad archive is the escape hatch. Keep it.
 - A StudyInstanceUID that isn't digits/dots (<=64) skips the check rather
   than becoming a path component. Keep `STUDY_UID_RE.fullmatch`.

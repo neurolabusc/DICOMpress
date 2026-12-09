@@ -410,16 +410,17 @@ MIRROR_FUNCS = {"ssh": mirror_to_ssh, "smb": mirror_to_smb}
 # of SOP Instance UIDs it holds, one file per archive:
 #   seen/<StudyInstanceUID>/<sha256 of archive path, 32 hex>.uids
 #   (hashed: <folder>__<archive name> could pass NAME_MAX for long CJK names)
-#   line 1: "# <archive path>", line 2: "# key <routing key>", then one SOP
+#   line 1: "# <archive path>", line 2: "# key <archive key>", then one SOP
 #   Instance UID per line.
 # An incoming study whose images were all archived before, under the same
-# routing key, is discarded; one with some new images is archived with only
-# the new ones. The key (raw PatientID + StudyDescription) decides where an
-# archive lands, so a re-send that corrects either is archived again; raw,
+# archive key, is discarded; one with some new images is archived with only
+# the new ones. The key is the raw tags that decide an archive's folder and
+# name, so a re-send that corrects any of them is archived again; raw,
 # because sanitize() would map a fix like ABC_DEF -> ABC-DEF to the same key. A
-# record counts only while its archive exists and is not newer than the record
-# (a later archive reusing the name is not the recorded one), so deleting a bad
-# archive lets a re-send through again. scripts/dedupe_index.py builds records
+# record counts only while its archive exists with the mtime the record was
+# stamped with (a later archive reusing the name is not the recorded one; the
+# stamp, not the record's own write time, so a NAS clock can't skew it), so
+# deleting a bad archive lets a re-send through again. scripts/dedupe_index.py builds records
 # for archives made before this existed and reports duplicates already on disk.
 SEEN_DIR = CONFIG_PATH.with_name("seen")
 # StudyInstanceUIDs are digits and dots (max 64). Anything else is not used
@@ -437,10 +438,14 @@ def sop_uid(path):
     return m.group(1) if m else None
 
 
-def routing_key(ds):
-    """Raw PatientID + StudyDescription as one line (JSON escapes newlines)."""
-    return json.dumps([str(getattr(ds, "PatientID", "")), str(getattr(ds, "StudyDescription", ""))],
-                      ensure_ascii=False)
+ARCHIVE_KEY_TAGS = ("PatientID", "StudyDescription", "PatientName", "StationName",
+                    "StudyDate", "StudyTime")
+
+
+def archive_key(ds):
+    """Raw tags that decide an archive's folder and name, as one line (JSON
+    escapes newlines)."""
+    return json.dumps([str(getattr(ds, t, "")) for t in ARCHIVE_KEY_TAGS], ensure_ascii=False)
 
 
 def read_records(study_uid):
@@ -461,9 +466,9 @@ def read_records(study_uid):
             continue
         archive = Path(lines[0][2:])
         try:
-            if archive.stat().st_mtime_ns > rec.stat().st_mtime_ns:
+            if archive.stat().st_mtime_ns != rec.stat().st_mtime_ns:
                 continue
-        except FileNotFoundError:
+        except OSError:  # gone, or unreachable: not vouched for
             continue
         out.append((archive, lines[1][6:], set(lines[2:])))
     return out
@@ -479,6 +484,8 @@ def record_instances(study_uid, archive, key, uids):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
         fh.write(f"# {archive}\n# key {key}\n" + "".join(f"{u}\n" for u in sorted(uids)))
+    # Stamp the archive's own mtime (see SEEN_DIR) on the record.
+    os.utime(tmp, ns=(time.time_ns(), archive.stat().st_mtime_ns))
     os.replace(tmp, rec)
 
 
@@ -585,7 +592,7 @@ def process_study(study_dir):
         study_date = re.sub(r'[^0-9]', '', str(getattr(ds, 'StudyDate', '00000000')))
         study_time = re.sub(r'[^0-9]', '', str(getattr(ds, 'StudyTime', '000000')))[:6]
         study_uid = str(getattr(ds, 'StudyInstanceUID', ''))
-        key = routing_key(ds)
+        key = archive_key(ds)
     except Exception as e:
         print(f"Error reading DICOM: {e}")
         # The study dir is left in place for manual recovery, so this return
@@ -609,7 +616,8 @@ def process_study(study_dir):
         where = ", ".join(sorted({a.name for a in already.values()}))
         shutil.rmtree(study_path)
         # Archive names only: no further tag values in the log payload.
-        msg = f"Duplicate ignored: all {len(dicom_files)} file(s) were already archived in {where}"
+        msg = (f"Duplicate ignored: all {len(dicom_files)} file(s) were already archived in {where}"
+               " (delete that archive to accept a re-send)")
         send_teams_alert(msg, level="log")
         succeeded, pending = retry_pending_mirrors()
         if succeeded:

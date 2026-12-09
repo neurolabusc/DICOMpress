@@ -569,10 +569,11 @@ BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
 
 Scanners re-send studies (automatic sends, retries, manual re-sends). Each
 archive is recorded in `~/.config/dicompress/seen/<StudyInstanceUID>/` as the
-set of SOP Instance UIDs it holds, with its PatientID and StudyDescription,
-and `archive_study.py` checks every incoming study against it. A re-send that
-changes the PatientID or StudyDescription (e.g. to fix where it is routed) is
-not a duplicate and is archived again:
+set of SOP Instance UIDs it holds, with the tags behind the archive's folder
+and name (PatientID, StudyDescription, PatientName, StationName, StudyDate,
+StudyTime), and `archive_study.py` checks every incoming study against it. A
+re-send that changes any of those (e.g. to fix where it is routed or named)
+is not a duplicate and is archived again:
 
 - **Every image already archived:** the copy is discarded and
   `Duplicate ignored: … already archived in <archive>` is posted to
@@ -592,7 +593,7 @@ less ~/dedupe-report.tsv
 ```
 
 The report marks each archive KEEP or REDUNDANT (all its images are in a
-KEEP archive of the same study, PatientID and StudyDescription) with the same
+KEEP archive of the same study and tags) with the same
 file's DataHub and NAS paths (`?` when two local archives share the name). It deletes
 nothing; remove redundant copies by hand. Re-running only reads archives
 it has not seen; `--report-only` skips reading entirely.

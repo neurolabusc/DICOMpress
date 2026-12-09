@@ -9,12 +9,12 @@ caught too, and reports the duplicates already on disk.
 
 It reads every local archive under base_dir (one level down:
 <base_dir>/<folder>/*.tar.zst) once, taking the StudyInstanceUID from the
-first readable DICOM (with the routing key, PatientID + StudyDescription)
+first readable DICOM (with the archive key: the tags behind its folder and name)
 and the SOP Instance UIDs from the member names. An archive with a member not
 named the storescp way is skipped. Archives already recorded are skipped, so
 re-running it is cheap. Nothing is deleted.
 
-The report (TSV) lists, per study and routing key, every archive whose images
+The report (TSV) lists, per study and archive key, every archive whose images
 all appear in archives listed as KEEP: the larger / older copy is kept, re-sends and
 subsets are REDUNDANT. Paths of the same file on the SMB mirror (DataHub) and
 the NAS backup are included, for manual cleanup there, unless the archive
@@ -38,13 +38,13 @@ import zstandard as zstd
 from collections import Counter
 
 from archive_study import (BASE_DIR, CONFIG, SEEN_DIR, STUDY_UID_RE, read_records,
-                           record_instances, routing_key, sop_uid)
+                           record_instances, archive_key, sop_uid)
 
 HEAD_BYTES = 4 << 20  # ample for groups 0002-0020, which is all read_archive parses
 
 
 def read_archive(path):
-    """(StudyInstanceUID or None, routing key, [SOP Instance UIDs or None])."""
+    """(StudyInstanceUID or None, archive key, [SOP Instance UIDs or None])."""
     study_uid, key, uids = None, None, []
     with open(path, "rb") as fh, zstd.ZstdDecompressor().stream_reader(fh) as r, \
             tarfile.open(fileobj=r, mode="r|") as tar:
@@ -61,7 +61,7 @@ def read_archive(path):
                         io.BytesIO(head), stop_when=lambda tag, vr, length: tag > 0x0020FFFF,
                         force=True)
                     study_uid = str(getattr(ds, "StudyInstanceUID", "")) or None
-                    key = routing_key(ds)
+                    key = archive_key(ds)
                 except Exception as e:  # a non-DICOM member: try the next one
                     print(f"  {m.name}: not readable as DICOM ({type(e).__name__})")
     return study_uid, key, uids
@@ -88,7 +88,10 @@ def index_existing():
         if None in uids:
             print("  member not named <modality>.<SOPInstanceUID>, skipped")
             continue
-        record_instances(study_uid, a, key, uids)
+        try:
+            record_instances(study_uid, a, key, uids)
+        except OSError as e:
+            print(f"  record not written: {e}")
 
 
 def mirror_paths(name, roots):
