@@ -274,7 +274,7 @@ Captured here so a future AI assistant clearing context isn't surprised:
 
 - `process_study` compares the incoming files' SOP Instance UIDs (from the
   storescp file name `<modality>.<SOPInstanceUID>`, no DICOM parsing) with
-  records in `seen/<StudyInstanceUID>/<folder>__<archive>.uids` (line 1
+  records in `seen/<StudyInstanceUID>/<sha256(archive path)[:32]>.uids` (line 1
   `# <archive path>`, line 2 `# key ["<PatientID>", "<StudyDescription>"]`
   (raw tags, JSON: sanitize() would make `ABC_DEF` and `ABC-DEF` one key),
   then one UID per line, 0600, written atomically). Only
@@ -284,9 +284,12 @@ Captured here so a future AI assistant clearing context isn't surprised:
   All known: rmtree + `Duplicate ignored` log post, return. Some known:
   those files are unlinked before the tar, so the archive holds only new
   images. The record is written right after the local archive.
-- The tar is written to `.<name>.<pid>.part` and `os.link`ed to a free name
-  (retry on `FileExistsError`). Never write the final name directly: a
+- The tar is written to `.archiving.<pid>.<random>.part` (short: archive
+  names can near NAME_MAX; leftovers over a day old are swept) and
+  `os.link`ed to a free name (retry on `FileExistsError`; `rename` where the
+  filesystem has no hard links). Never write the final name directly: a
   partial file there would match a stale record and swallow a good re-send.
+  A failed record write alerts but doesn't stop the mirrors.
 - A record counts only while its archive exists and is not newer than the
   record (so a later archive reusing a deleted one's name isn't vouched for);
   deleting a bad archive is the escape hatch. Keep it.

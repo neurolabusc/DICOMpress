@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import os
 import sys
+import errno
+import hashlib
+import time
 import json
 import fcntl
 import shlex
@@ -405,7 +408,8 @@ MIRROR_FUNCS = {"ssh": mirror_to_ssh, "smb": mirror_to_smb}
 # every re-send used to become another archive, DataHub copy, NIfTI
 # conversion and NAS backup. Each archived study is recorded here as the set
 # of SOP Instance UIDs it holds, one file per archive:
-#   seen/<StudyInstanceUID>/<folder>__<archive name>.uids
+#   seen/<StudyInstanceUID>/<sha256 of archive path, 32 hex>.uids
+#   (hashed: <folder>__<archive name> could pass NAME_MAX for long CJK names)
 #   line 1: "# <archive path>", line 2: "# key <routing key>", then one SOP
 #   Instance UID per line.
 # An incoming study whose images were all archived before, under the same
@@ -446,7 +450,12 @@ def read_records(study_uid):
     if not d.is_dir():
         return out
     for rec in sorted(d.glob("*.uids")):
-        lines = rec.read_text().splitlines()
+        try:
+            lines = rec.read_text().splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            # Only an optimisation: an unreadable record must not block archiving.
+            print(f"Duplicate check: ignoring unreadable record {rec}: {e}")
+            continue
         if len(lines) < 2 or not lines[0].startswith("# ") or not lines[1].startswith("# key "):
             print(f"Duplicate check: ignoring malformed record {rec}")
             continue
@@ -460,24 +469,12 @@ def read_records(study_uid):
     return out
 
 
-def seen_instances(study_uid, key):
-    """{SOP Instance UID: archive Path} already archived under this key."""
-    known = {}
-    for archive, rec_key, uids in read_records(study_uid):
-        if rec_key == key:
-            for uid in uids:
-                known.setdefault(uid, archive)
-    return known
-
-
 def record_instances(study_uid, archive, key, uids):
     """Write (atomically, 0600) the record for one archive."""
     SEEN_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     d = SEEN_DIR / study_uid
     d.mkdir(exist_ok=True, mode=0o700)
-    # Folder in the name too: the same archive name can exist under two
-    # base_dir folders (guest/ and a PatientID folder created later).
-    rec = d / f"{archive.parent.name}__{archive.name}.uids"
+    rec = d / f"{hashlib.sha256(str(archive).encode()).hexdigest()[:32]}.uids"
     tmp = rec.with_suffix(".uids.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
@@ -602,14 +599,23 @@ def process_study(study_dir):
     dedupe = bool(STUDY_UID_RE.fullmatch(study_uid))
     already = {}
     if dedupe:
-        known = seen_instances(study_uid, key)
+        known = {}  # {SOP Instance UID: archive Path} already archived under this key
+        for archive, rec_key, uids in read_records(study_uid):
+            if rec_key == key:
+                for uid in uids:
+                    known.setdefault(uid, archive)
         already = {f: known[sop_uid(f)] for f in dicom_files if sop_uid(f) in known}
     if already and len(already) == len(dicom_files):
         where = ", ".join(sorted({a.name for a in already.values()}))
         shutil.rmtree(study_path)
-        msg = (f"Duplicate ignored: all {len(dicom_files)} file(s) of {study_desc or study_uid} "
-               f"({patient_name}) were already archived in {where}")
+        # Archive names only: no further tag values in the log payload.
+        msg = f"Duplicate ignored: all {len(dicom_files)} file(s) were already archived in {where}"
         send_teams_alert(msg, level="log")
+        succeeded, pending = retry_pending_mirrors()
+        if succeeded:
+            msg += f"; retried {len(succeeded)} queued mirror(s) OK"
+        if pending:
+            msg += f"; {pending} mirror(s) still pending retry"
         return msg  # printed by __main__, like the archive summary
     for f in already:
         f.unlink()
@@ -646,7 +652,15 @@ def process_study(study_dir):
     # name: a crash never leaves a partial .tar.zst under the final name (a
     # duplicate record could vouch for it), and concurrent cron-mode runs
     # can't both pick the same name (link fails if it exists).
-    tmp_path = dest_folder / f".{archive_name}.{os.getpid()}.part"
+    # Short random name: the archive name may already be near NAME_MAX, and a
+    # killed run's leftover can't collide with a later run reusing its PID.
+    for stale in dest_folder.glob(".archiving.*.part"):
+        try:
+            if time.time() - stale.stat().st_mtime > 86400:  # a live write touches it constantly
+                stale.unlink()
+        except FileNotFoundError:
+            pass
+    tmp_path = dest_folder / f".archiving.{os.getpid()}.{os.urandom(4).hex()}.part"
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         print(f"Archiving {study_path} to {dest_folder}...")
@@ -663,11 +677,24 @@ def process_study(study_dir):
                 break
             except FileExistsError:
                 continue
+            except OSError as e:
+                if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK):
+                    raise
+                # No hard links on this filesystem (exFAT, some CIFS/NFS).
+                # shortcut: rename can replace a name a concurrent cron-mode run
+                # took in the instant since get_unique_path; fine for one scanner.
+                os.rename(tmp_path, final_path)
+                break
     finally:
         tmp_path.unlink(missing_ok=True)
 
     if dedupe:
-        record_instances(study_uid, final_path, key, filter(None, map(sop_uid, new_files)))
+        try:
+            record_instances(study_uid, final_path, key, filter(None, map(sop_uid, new_files)))
+        except OSError as e:
+            # The archive is safe; only duplicate detection for it is lost.
+            print(f"Duplicate record not written for {final_path}: {e}")
+            send_teams_alert(f"Duplicate record not written for {final_path}: {e}", level="error")
 
     # Transfer-log entry 1 of 2: the study is safely archived locally. Posted
     # before the mirrors run so it always precedes that archive's

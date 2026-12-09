@@ -26,6 +26,7 @@ Usage:
     dedupe_index.py --report FILE        # report path (default ~/dedupe-report.tsv)
 """
 import argparse
+import glob
 import io
 import sys
 import tarfile
@@ -39,18 +40,7 @@ from collections import Counter
 from archive_study import (BASE_DIR, CONFIG, SEEN_DIR, STUDY_UID_RE, read_records,
                            record_instances, routing_key, sop_uid)
 
-HEAD_BYTES = 4 << 20  # enough for any DICOM header; pixel data comes last
-
-
-def recorded_archives():
-    """Archive paths that already have a record."""
-    done = set()
-    for rec in SEEN_DIR.glob("*/*.uids"):
-        with open(rec) as fh:
-            first = fh.readline().rstrip("\n")
-        if first.startswith("# "):
-            done.add(first[2:])
-    return done
+HEAD_BYTES = 4 << 20  # ample for groups 0002-0020, which is all read_archive parses
 
 
 def read_archive(path):
@@ -65,7 +55,11 @@ def read_archive(path):
             if study_uid is None:
                 head = tar.extractfile(m).read(HEAD_BYTES)
                 try:
-                    ds = pydicom.dcmread(io.BytesIO(head), stop_before_pixels=True, force=True)
+                    # Stop after group 0020: enhanced MR per-frame sequences
+                    # (5200,xxxx) can run past HEAD_BYTES.
+                    ds = pydicom.filereader.read_partial(
+                        io.BytesIO(head), stop_when=lambda tag, vr, length: tag > 0x0020FFFF,
+                        force=True)
                     study_uid = str(getattr(ds, "StudyInstanceUID", "")) or None
                     key = routing_key(ds)
                 except Exception as e:  # a non-DICOM member: try the next one
@@ -74,7 +68,12 @@ def read_archive(path):
 
 
 def index_existing():
-    done = recorded_archives()
+    done = set()  # archive paths that already have a record
+    for rec in SEEN_DIR.glob("*/*.uids"):
+        with open(rec, errors="replace") as fh:
+            first = fh.readline().rstrip("\n")
+        if first.startswith("# "):
+            done.add(first[2:])
     archives = sorted(BASE_DIR.glob("*/*.tar.zst"))
     todo = [a for a in archives if str(a) not in done]
     print(f"{len(archives)} local archive(s), {len(todo)} not yet recorded.")
@@ -99,7 +98,7 @@ def mirror_paths(name, roots):
     out = []
     for root in roots:
         if root and Path(root).is_dir():
-            out += [str(p) for p in Path(root).glob(f"*/{name}")]
+            out += [str(p) for p in Path(root).glob(f"*/{glob.escape(name)}")]
     return ";".join(out)
 
 
