@@ -91,6 +91,8 @@ while IFS= read -r dir; do
     continue
   fi
 
+  # Again here: the scans above can be slow on a big study.
+  [ "$(date +%s)" -lt "$deadline" ] || break
   work="$INCOMING/archiving.$name.$(date +%s)"
   if ! mv "$dir" "$work"; then
     log "ERROR: could not rename $dir to $work; skipping"
