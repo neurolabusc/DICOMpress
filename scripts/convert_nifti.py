@@ -370,8 +370,11 @@ def main():
     failures = 0
     for lab in lab_folders(mount):
         for archive in sorted(lab.glob("*.tar.zst")):
-            if archive.stat().st_mtime < cutoff_ts:
-                continue  # on the share before convert_from
+            try:
+                if archive.stat().st_mtime < cutoff_ts:
+                    continue  # on the share before convert_from
+            except FileNotFoundError:
+                continue  # removed from the share since the glob
             # Only studies named `<word>_study` are converted on the timer.
             # sanitize() turns that `_` into `-` in the archive name, so a
             # name without "-study" can't qualify: skip it without unpacking.

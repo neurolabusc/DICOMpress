@@ -60,18 +60,18 @@ def _save_state(state):
     os.replace(tmp, STATE_PATH)
 
 
-def _report(ok, message, dry_run):
-    """Post on a change of state only, so an offline NAS doesn't page hourly."""
+def _report(status, message, dry_run):
+    """Post on a change of status only, so an offline NAS doesn't page hourly.
+    status is "ok" or a failure kind; a different failure alerts again."""
     print(message)
     if dry_run:
         return
-    state = _load_state()
-    was_ok = state.get("status") == "ok"
-    if not ok and was_ok:
-        send_teams_alert(f"NAS backup failing: {message} (alerting once; next alert on recovery)", level="error")
-    elif ok and not was_ok:
+    was = _load_state().get("status")
+    if status != "ok" and status != was:
+        send_teams_alert(f"NAS backup failing: {message} (alerting once; next alert on recovery or a new failure)", level="error")
+    elif status == "ok" and was not in (None, "ok"):
         send_teams_alert(f"NAS backup recovered: {message}", level="log")
-    _save_state({"status": "ok" if ok else "failed", "detail": message})
+    _save_state({"status": status, "detail": message})
 
 
 def main():
@@ -93,7 +93,7 @@ def main():
     # Check before Path(): Path("") is ".", and systemd's cwd "/" is a mount.
     for name, mp in (("source (smb.mount_point)", src), ("destination (nas_backup.mount_point)", dest)):
         if not mp or not Path(mp).is_mount():
-            _report(False, f"{name} {mp or '(unset)'} is not mounted; nothing copied", args.dry_run)
+            _report(f"unmounted:{name}", f"{name} {mp or '(unset)'} is not mounted; nothing copied", args.dry_run)
             return 1
 
     # Exactly what mirror_to_smb writes: <folder>/<archive>.tar.zst, one level
@@ -122,11 +122,11 @@ def main():
 
     if result.returncode not in RSYNC_OK:
         tail = (result.stderr or result.stdout).strip().splitlines()[-3:]
-        _report(False, f"rsync exit {result.returncode} after {n} archive(s): {' | '.join(tail)}", args.dry_run)
+        _report(f"rsync:{result.returncode}", f"rsync exit {result.returncode} after {n} archive(s): {' | '.join(tail)}", args.dry_run)
         return 1
 
     summary = f"{n} archive(s), {gb:.1f} GB {'to copy' if args.dry_run else 'copied'} to {dest}"
-    _report(True, summary, args.dry_run)
+    _report("ok", summary, args.dry_run)
     if n and not args.dry_run:
         send_teams_alert(f"NAS backup: {summary}", level="log")
     return 0

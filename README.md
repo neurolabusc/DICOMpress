@@ -605,7 +605,11 @@ from `systemd/dicom-monitor.timer`.
 Nothing site-specific lives in the script: addresses come from
 `DICOM_MONITOR_*` environment variables, and the webhook URL from
 `TEAMS_WEBHOOK_ERROR`, all in the same `.env` the other units load. The
-config file is optional and only tunes thresholds.
+root unit reads that radmin-owned file as data (`WEBHOOK_ENV_FILE`), never
+as its environment, and rejects addresses that aren't plain host names or
+IPs. Values set in the environment or `.env` override the config file only
+for the `DICOM_MONITOR_*` addresses; the config file is optional and only
+tunes thresholds.
 
 ```bash
 sudo install -m 755 monitor/dicom-monitor.sh /usr/local/bin/
@@ -614,7 +618,7 @@ sudo install -m 755 monitor/dicom-monitor.sh /usr/local/bin/
 sudo install -m 644 monitor/dicom-monitor.conf.example /usr/local/etc/dicom-monitor.conf   # optional
 sudo cp systemd/dicom-monitor.service systemd/dicom-monitor.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemd-run --wait --collect --pipe -p EnvironmentFile=/home/radmin/.config/dicompress/.env \
+sudo systemd-run --wait --collect --pipe -E WEBHOOK_ENV_FILE=/home/radmin/.config/dicompress/.env \
      -E WEBHOOK_URL_ENV=TEAMS_WEBHOOK_ERROR /usr/local/bin/dicom-monitor.sh --test-alert
 sudo systemctl enable --now dicom-monitor.timer
 sudo /usr/local/bin/dicom-monitor.sh --status     # last state of every check

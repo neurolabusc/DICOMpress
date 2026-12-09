@@ -111,22 +111,66 @@ declare -p PING_HOSTS       >/dev/null 2>&1 || PING_HOSTS=()
 declare -p PROBE_IGNORE_IPS >/dev/null 2>&1 || PROBE_IGNORE_IPS=()
 
 # ------------------------------------------------- addresses from the env --
-# Same model as the webhook URL: site addresses live in the environment, not
-# in the script or a world-readable config. Each DICOM_MONITOR_* variable that
-# is set overrides the config file. Lists are space- or comma-separated;
-# PING_HOSTS entries are ip:label.
-env_list() {                     # env_list <VAR> -> words on stdout
+# Same model as the webhook URL: site addresses live in the environment or in
+# WEBHOOK_ENV_FILE (DICOMpress's .env), not in the script or a world-readable
+# config. Each DICOM_MONITOR_* value found overrides the config file. Lists are
+# space- or comma-separated; PING_HOSTS entries are ip:label.
+#
+# Reads one KEY=VALUE out of a .env-style file WITHOUT sourcing it.
+#
+# Sourcing would be wrong twice over. Webhook URLs are full of `&`, `?` and
+# `%`, and an unquoted `&` in a sourced file is a shell control operator --
+# bash would background everything up to it and the variable would never
+# reach us. And this file is written by another application: sourcing it as
+# root would execute whatever it contains. Python's dotenv parser has neither
+# problem, which is why DICOMpress reads the same file happily.
+#
+read_env_file_var() {            # read_env_file_var <file> <varname>
+  local file="$1" name="$2" line val
+  line=$(grep -m1 -E "^[[:space:]]*(export[[:space:]]+)?${name}=" "$file" 2>/dev/null) || return 1
+  [ -n "$line" ] || return 1
+  val=${line#*=}
+  val=${val%$'\r'}                                   # CRLF-safe
+  # strip one layer of matching quotes, if present
+  if [ "${val#\"}" != "$val" ] && [ "${val%\"}" != "$val" ]; then
+    val=${val#\"}; val=${val%\"}
+  elif [ "${val#\'}" != "$val" ] && [ "${val%\'}" != "$val" ]; then
+    val=${val#\'}; val=${val%\'}
+  fi
+  val=${val%"${val##*[![:space:]]}"}                 # trailing whitespace
+  printf '%s' "$val"
+}
+
+env_value() {                    # env_value <VAR>: environment, else WEBHOOK_ENV_FILE
   local v="${!1-}"
+  if [ -z "$v" ] && [ -n "$WEBHOOK_ENV_FILE" ] && [ -r "$WEBHOOK_ENV_FILE" ]; then
+    v=$(read_env_file_var "$WEBHOOK_ENV_FILE" "$1") || v=""
+  fi
   printf '%s' "${v//,/ }"
 }
-if [ -n "${DICOM_MONITOR_SCP_ADDRS-}" ];    then read -ra SCP_ADDRS        <<<"$(env_list DICOM_MONITOR_SCP_ADDRS)"; fi
-if [ -n "${DICOM_MONITOR_PING_HOSTS-}" ];   then read -ra PING_HOSTS       <<<"$(env_list DICOM_MONITOR_PING_HOSTS)"; fi
-if [ -n "${DICOM_MONITOR_PROBE_IGNORE_IPS-}" ]; then read -ra PROBE_IGNORE_IPS <<<"$(env_list DICOM_MONITOR_PROBE_IGNORE_IPS)"; fi
-[ -n "${DICOM_MONITOR_GATEWAY-}" ]          && GATEWAY="$DICOM_MONITOR_GATEWAY"
-[ -n "${DICOM_MONITOR_GATEWAY_SRC-}" ]      && GATEWAY_SRC="$DICOM_MONITOR_GATEWAY_SRC"
-[ -n "${DICOM_MONITOR_GATEWAY_LABEL-}" ]    && GATEWAY_LABEL="$DICOM_MONITOR_GATEWAY_LABEL"
-[ -n "${DICOM_MONITOR_REMOTE_SCU_IP-}" ]    && REMOTE_SCU_IP="$DICOM_MONITOR_REMOTE_SCU_IP"
-[ -n "${DICOM_MONITOR_REMOTE_SCU_LABEL-}" ] && REMOTE_SCU_LABEL="$DICOM_MONITOR_REMOTE_SCU_LABEL"
+v=$(env_value DICOM_MONITOR_SCP_ADDRS);        [ -n "$v" ] && read -ra SCP_ADDRS        <<<"$v"
+v=$(env_value DICOM_MONITOR_PING_HOSTS);       [ -n "$v" ] && read -ra PING_HOSTS       <<<"$v"
+v=$(env_value DICOM_MONITOR_PROBE_IGNORE_IPS); [ -n "$v" ] && read -ra PROBE_IGNORE_IPS <<<"$v"
+v=$(env_value DICOM_MONITOR_GATEWAY);          [ -n "$v" ] && GATEWAY="$v"
+v=$(env_value DICOM_MONITOR_GATEWAY_SRC);      [ -n "$v" ] && GATEWAY_SRC="$v"
+v=$(env_value DICOM_MONITOR_GATEWAY_LABEL);    [ -n "$v" ] && GATEWAY_LABEL="$v"
+v=$(env_value DICOM_MONITOR_REMOTE_SCU_IP);    [ -n "$v" ] && REMOTE_SCU_IP="$v"
+v=$(env_value DICOM_MONITOR_REMOTE_SCU_LABEL); [ -n "$v" ] && REMOTE_SCU_LABEL="$v"
+
+# The .env is written by the unprivileged service account and this runs as
+# root, so these values are data: they reach ping, ss and log lines and must
+# not be able to become options or shell syntax.
+bad_value() { echo "invalid $1: '$2'" >&2; exit 2; }
+for a in "${SCP_ADDRS[@]}" "${PROBE_IGNORE_IPS[@]}" "$GATEWAY" "$GATEWAY_SRC" "$REMOTE_SCU_IP"; do
+  [ -z "$a" ] || [[ $a =~ ^[A-Za-z0-9][A-Za-z0-9.:-]*$ ]] || bad_value address "$a"
+done
+# Labels only name checks in logs and state; just keep control chars out.
+for e in "${PING_HOSTS[@]}"; do
+  [[ $e =~ ^[A-Za-z0-9][A-Za-z0-9.-]*:[^[:cntrl:]]+$ ]] || bad_value "PING_HOSTS entry (ip:label)" "$e"
+done
+for l in "$GATEWAY_LABEL" "$REMOTE_SCU_LABEL"; do
+  [[ $l =~ ^[^[:cntrl:]]+$ ]] || bad_value label "$l"
+done
 
 HOSTNAME_S="$(hostname -s 2>/dev/null || hostname)"
 
@@ -339,7 +383,7 @@ PY
     rc=$?
     ECHO_METHOD="pynetdicom"
   else
-    if timeout 5 bash -c "exec 3<>/dev/tcp/$addr/$SCP_PORT" 2>/dev/null; then
+    if timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$addr" "$SCP_PORT" 2>/dev/null; then
       out="tcp connect ok (no DICOM verification -- install dcmtk)"; rc=0
     else
       out="tcp connect refused/timed out"; rc=1
@@ -648,36 +692,11 @@ PY
 }
 
 # The webhook URL is a secret, so it lives in the environment rather than in
-# the config file. The systemd unit loads it with EnvironmentFile= and points
-# WEBHOOK_URL_ENV at TEAMS_WEBHOOK_ERROR. Cron inherits almost nothing, so a
+# the config file. The systemd unit points WEBHOOK_ENV_FILE at DICOMpress's
+# .env and WEBHOOK_URL_ENV at TEAMS_WEBHOOK_ERROR. Cron inherits almost nothing, so a
 # cron install needs the mode-0600 WEBHOOK_ENV_FILE instead. The URL itself
 # is never logged.
 #
-# Reads one KEY=VALUE out of a .env-style file WITHOUT sourcing it.
-#
-# Sourcing would be wrong twice over. Webhook URLs are full of `&`, `?` and
-# `%`, and an unquoted `&` in a sourced file is a shell control operator --
-# bash would background everything up to it and the variable would never
-# reach us. And this file is written by another application: sourcing it as
-# root would execute whatever it contains. Python's dotenv parser has neither
-# problem, which is why DICOMpress reads the same file happily.
-#
-read_env_file_var() {            # read_env_file_var <file> <varname>
-  local file="$1" name="$2" line val
-  line=$(grep -m1 -E "^[[:space:]]*(export[[:space:]]+)?${name}=" "$file" 2>/dev/null) || return 1
-  [ -n "$line" ] || return 1
-  val=${line#*=}
-  val=${val%$'\r'}                                   # CRLF-safe
-  # strip one layer of matching quotes, if present
-  if [ "${val#\"}" != "$val" ] && [ "${val%\"}" != "$val" ]; then
-    val=${val#\"}; val=${val%\"}
-  elif [ "${val#\'}" != "$val" ] && [ "${val%\'}" != "$val" ]; then
-    val=${val#\'}; val=${val%\'}
-  fi
-  val=${val%"${val##*[![:space:]]}"}                 # trailing whitespace
-  printf '%s' "$val"
-}
-
 WEBHOOK_URL_SOURCE="unset"
 resolve_webhook_url() {
   local name="$WEBHOOK_URL_ENV" v perms
@@ -717,6 +736,12 @@ webhook_send() {                 # webhook_send <title> <body> <severity>
     return 1
   fi
   have curl || { log WARN "curl not installed; alert not sent"; return 1; }
+  # The URL can come from radmin's .env and this runs as root: never let it
+  # be read as a curl option (-K<file> would load a config of radmin's).
+  case "$WEBHOOK_URL" in
+    http://*|https://*) ;;
+    *) log WARN "webhook URL is not http(s); alert not sent: $title"; return 1 ;;
+  esac
 
   local rc json resp
   if [ "$WEBHOOK_STYLE" = "ntfy" ]; then

@@ -25,6 +25,9 @@ The health monitor (`monitor/dicom-monitor.sh` → `/usr/local/bin/`) moves
 from `/etc/cron.d/dicom-monitor` to a root `dicom-monitor.timer`, and its
 addresses move from `/usr/local/etc/dicom-monitor.conf` to `DICOM_MONITOR_*`
 lines in `~/.config/dicompress/.env` (README "Optional: health monitor").
+`dicom-monitor.service` points `WEBHOOK_ENV_FILE` at that `.env` instead of
+loading it with `EnvironmentFile=` (a root unit must not take its environment
+from a radmin-writable file); copy the new unit and the new script together.
 The snapshot keeps the old script, config and cron file for rollback.
 
 ## 1. Snapshot (before deploying)
