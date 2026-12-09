@@ -68,11 +68,7 @@ grep -n INCOMING /usr/local/etc/archive-watcher.conf        # delete it: the new
 #   ssh radmin@<receiver> "mkdir -p $D"
 #   cd ~/Developer/DICOMpress && scp -r scripts systemd docs DICOMs radmin@<receiver>:$D/
 cd ~/DICOMpress-deploy-YYYYMMDD
-sudo install -m 755 scripts/archive-watcher.sh scripts/archive_study.py \
-                    scripts/dedupe_index.py /usr/local/bin/
-# Record existing archives so their re-sends count as duplicates from now on
-# (reads every local archive once; deletes nothing).
-sudo -u radmin -H /home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/dedupe_index.py
+sudo install -m 755 scripts/archive-watcher.sh /usr/local/bin/
 sudo install -m 644 systemd/storescp.service systemd/archive-watcher.service \
                     systemd/archive-watcher.timer /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -82,6 +78,11 @@ sudo systemctl restart storescp.service
 sudo systemctl stop archive-watcher.timer
 sudo flock /var/lib/archive-watcher/.lock \
   sudo -u radmin sh -c 'for d in /tmp/dicom_incoming/st_* /tmp/dicom_incoming/archiving.*; do [ -e "$d" ] && mv -T "$d" "/var/lib/dicompress/incoming/${d##*/}"; done; true'
+# Still with no watcher pass running: install duplicate detection and record
+# existing archives first, so no re-send slips through before the backfill
+# (reads every local archive once; deletes nothing; studies wait in incoming).
+sudo install -m 755 scripts/archive_study.py scripts/dedupe_index.py /usr/local/bin/
+sudo -u radmin -H /home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/dedupe_index.py
 sudo systemctl start archive-watcher.timer
 ```
 
