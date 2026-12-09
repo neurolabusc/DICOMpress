@@ -472,7 +472,9 @@ def retry_pending_mirrors():
 
 def process_study(study_dir):
     study_path = Path(study_dir)
-    dicom_files = list(study_path.glob("*"))
+    # Sorted, so the file read for metadata (and so the archive name) is the
+    # one convert_nifti.read_metadata reads first too.
+    dicom_files = sorted(study_path.glob("*"))
     if not dicom_files:
         return
 

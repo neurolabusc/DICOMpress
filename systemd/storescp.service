@@ -1,0 +1,50 @@
+[Unit]
+Description=DICOMpress store-SCP (DCMTK storescp, forking) on port 11112
+Documentation=https://support.dcmtk.org/docs/storescp.html
+After=network-online.target remote-fs.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=radmin
+Group=dicomusers
+EnvironmentFile=-/home/radmin/.config/dicompress/.env
+
+# Not /tmp: Ubuntu empties /tmp at boot, and a study the watcher left as
+# archiving.* (or one still inside the quiet period) is the only copy.
+StateDirectory=dicompress/incoming
+StateDirectoryMode=0750
+
+# --fork gives every association its own child process, so one peer that
+# stops talking can no longer block the others. It is incompatible with
+# --exec-on-eostudy, which is why archive-watcher.timer now does end-of-study
+# detection instead. --eostudy-timeout goes with it.
+# --sort-on-study-uid, not --sort-conc-studies: each forked child starts with
+# no memory of the last study, so --sort-conc-studies gives every association
+# its own st_<timestamp> dir and one study sent over N associations became N
+# archives. st_<StudyInstanceUID> is the same dir across associations.
+ExecStart=/usr/bin/storescp 11112 \
+    --aetitle PY_STORE_SCP \
+    --output-directory /var/lib/dicompress/incoming \
+    --sort-on-study-uid st \
+    --fork \
+    --promiscuous \
+    --prefer-lossless \
+    --acse-timeout 30 \
+    --dimse-timeout 60 \
+    --verbose
+
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=120
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=storescp
+LogRateLimitIntervalSec=0
+LogRateLimitBurst=0
+
+[Install]
+WantedBy=multi-user.target

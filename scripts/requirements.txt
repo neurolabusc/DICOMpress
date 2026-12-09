@@ -1,2 +1,3 @@
 pydicom
 zstandard
+dcm2niix

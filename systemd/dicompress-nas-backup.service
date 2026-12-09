@@ -1,0 +1,15 @@
+[Unit]
+Description=Back up DataHub .tar.zst archives to the secondary NAS (add-only rsync)
+After=remote-fs.target
+
+[Service]
+Type=oneshot
+User=radmin
+Group=dicomusers
+EnvironmentFile=-/home/radmin/.config/dicompress/.env
+ExecStart=/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/nas_backup.py
+SyslogIdentifier=nas-backup
+# The first run copies everything already on DataHub; let it finish.
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle

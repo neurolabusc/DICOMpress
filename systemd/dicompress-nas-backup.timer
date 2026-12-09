@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up new archives to the secondary NAS every hour
+
+[Timer]
+# :20 past, away from the :00 monitor and retry runs. A run still going
+# (the first full copy) simply delays the next one.
+OnCalendar=*:20
+Persistent=true
+
+[Install]
+WantedBy=timers.target

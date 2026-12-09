@@ -7,5 +7,13 @@
   },
   "smb": {
     "mount_point": "/mnt/dicom-mirror"
+  },
+  "nifti": {
+    "convert_from": "2026-12-04T09:00",
+    "work_dir": "/var/tmp",
+    "max_per_run": 10
+  },
+  "nas_backup": {
+    "mount_point": "/mnt/nas-backup"
   }
 }

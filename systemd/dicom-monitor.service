@@ -1,0 +1,16 @@
+[Unit]
+Description=DICOMpress health check (receiver, scanners, keep-alive gateway ping)
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Root: sees every process (pgrep) and socket owner (ss -p), writes
+# /var/log/dicom-monitor, and can restart storescp on a confirmed wedge.
+# Site addresses and the webhook come from radmin's .env, which the script
+# reads as data. Not EnvironmentFile=: a root unit must not take its
+# environment (DICOM_MONITOR_CONF, RESTART_COMMAND) from a radmin-writable file.
+Environment=WEBHOOK_ENV_FILE=/home/radmin/.config/dicompress/.env
+Environment=WEBHOOK_URL_ENV=TEAMS_WEBHOOK_ERROR
+ExecStart=/usr/local/bin/dicom-monitor.sh
+SyslogIdentifier=dicom-monitor
+TimeoutStartSec=240
