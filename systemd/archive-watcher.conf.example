@@ -1,7 +1,7 @@
 # /usr/local/etc/archive-watcher.conf -- optional overrides for archive-watcher.sh.
 # Sourced as shell; every value below is the built-in default.
 
-#INCOMING=/tmp/dicom_incoming
+#INCOMING=/var/lib/dicompress/incoming
 #QUIET_SECONDS=90          # a study whose newest file is older than this is finished; keep > storescp --dimse-timeout
 #ARCHIVE_CMD="/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/archive_study.py"
 #STATE_DIR=/var/lib/archive-watcher # lock file (and legacy done.* markers)

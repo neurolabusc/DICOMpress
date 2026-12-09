@@ -10,16 +10,17 @@ What a deploy changes on the server:
 
 | File | Change |
 |---|---|
-| `/etc/systemd/system/storescp.service` | `--sort-on-study-uid` (dirs `st_<StudyInstanceUID>`) instead of `--sort-conc-studies` (`st_<timestamp>`) |
+| `/etc/systemd/system/storescp.service` | `--sort-on-study-uid` (dirs `st_<StudyInstanceUID>`) instead of `--sort-conc-studies` (`st_<timestamp>`); staging dir `/var/lib/dicompress/incoming` instead of `/tmp/dicom_incoming` (emptied at boot) |
 | `/etc/systemd/system/archive-watcher.service` | `StateDirectory=archive-watcher` |
-| `/usr/local/bin/archive-watcher.sh` | 90 s quiet period; renames a study to `archiving.<name>.<epoch>` before archiving; no per-study markers; unit shows `failed` when a study fails |
+| `/usr/local/bin/archive-watcher.sh` | 90 s quiet period; renames a study to `archiving.<name>.<epoch>` and waits for in-flight writes before archiving; no per-study markers; unit shows `failed` when a study fails; watches `/var/lib/dicompress/incoming` |
 | `/etc/systemd/system/nifti-convert.{service,timer}`, `/usr/local/bin/convert_nifti.py` | new, optional |
 | `/etc/systemd/system/dicompress-retry-mirrors.{service,timer}` | new; replaces the `*/15 … --retry-mirrors` line in radmin's crontab |
 | `/etc/systemd/system/dicompress-nas-backup.{service,timer}`, `/usr/local/bin/nas_backup.py`, NAS mount in `/etc/fstab` | new, optional; add-only backup to a second NAS |
 | venv | `pip install dcm2niix` (new, only used by the converter) |
 | `~/.config/dicompress/config.json` | optional new `"nifti"` block |
 
-`archive_study.py` and `teams_notifier.py` are unchanged.
+`archive_study.py` reads metadata from the first file in sorted order (the
+same file the converter reads); `teams_notifier.py` is unchanged.
 
 The health monitor (`monitor/dicom-monitor.sh` → `/usr/local/bin/`) moves
 from `/etc/cron.d/dicom-monitor` to a root `dicom-monitor.timer`, and its
@@ -56,6 +57,7 @@ after up to 120 s (`TimeoutStopSec`).
 # An old override would pin the quiet period below storescp's 60 s DIMSE
 # timeout and bring back the half-archived-study bug.
 grep -n QUIET_SECONDS /usr/local/etc/archive-watcher.conf   # delete the line, or set >= 90
+grep -n INCOMING /usr/local/etc/archive-watcher.conf        # delete it: the new default is /var/lib/dicompress/incoming
 
 # From the Mac checkout (the receiver has no git checkout). Copy only what
 # deploys: the Mac's venv/ is useless on Linux. A dated dir keeps old copies
@@ -69,6 +71,12 @@ sudo install -m 644 systemd/storescp.service systemd/archive-watcher.service \
                     systemd/archive-watcher.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl restart storescp.service
+# Studies still staged in /tmp: the new watcher doesn't look there. Move them
+# once no watcher pass is running (/tmp is emptied at boot).
+sudo systemctl stop archive-watcher.timer
+sudo flock /var/lib/archive-watcher/.lock \
+  sudo -u radmin sh -c 'for d in /tmp/dicom_incoming/st_* /tmp/dicom_incoming/archiving.*; do [ -e "$d" ] && mv -T "$d" "/var/lib/dicompress/incoming/${d##*/}"; done; true'
+sudo systemctl start archive-watcher.timer
 ```
 
 The NIfTI converter is separate; enable it later per README "Optional:
@@ -78,7 +86,7 @@ Verify: send a study (or `storescu -aec PY_STORE_SCP localhost 11112
 DICOMs/MR.dcm` on the receiver), then
 
 ```bash
-ls /tmp/dicom_incoming/                  # st_<long UID>, not st_<timestamp>
+ls /var/lib/dicompress/incoming/         # st_<long UID>, not st_<timestamp>
 journalctl -u archive-watcher -f         # "quiet for …s … archiving", then "archived"
 ```
 
@@ -109,8 +117,10 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
    - `st_<UID>` dirs: the old watcher archives any `st_*` dir; nothing to do.
    - `archiving.st_*` dirs are studies whose archive run failed under the new
      watcher. The old one ignores them. After fixing the cause, retry one with
-     `mv -T /tmp/dicom_incoming/archiving.st_X.<epoch> /tmp/dicom_incoming/st_X` (`-T` refuses to nest it if a newer
+     `mv -T /var/lib/dicompress/incoming/archiving.st_X.<epoch> /tmp/dicom_incoming/st_X` (`-T` refuses to nest it if a newer
      `st_X` exists; archive that one first).
+   - The old units stage in `/tmp/dicom_incoming`: move any `st_*` still in
+     `/var/lib/dicompress/incoming` there (`sudo -u radmin mv -T … /tmp/dicom_incoming/st_X`).
 
 4. **NIfTI converter** (if it was enabled). Step 1 stopped the timer, not
    a pass already running. Stop that (SIGTERM; the script cleans its

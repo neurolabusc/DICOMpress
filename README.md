@@ -626,7 +626,8 @@ sudo /usr/local/bin/dicom-monitor.sh --status     # last state of every check
 
 The monitor finds storescp with `pgrep -f storescp` and never reads the
 staging directory, so it is unaffected by watcher or storescp flag changes.
-With `storescp --fork`, set `SCP_SINGLE_PROCESS=0` in the config file.
+`SCP_SINGLE_PROCESS` defaults to 0 (`storescp --fork`); set it to 1 in the
+config file for a single-process (cron-mode) receiver.
 
 ## Project layout
 
@@ -722,13 +723,13 @@ each lab user's Samba home.
 | `Permission denied` writing to home dir | macOS Full Disk Access | See macOS section above |
 | `storescp: command not found` | DCMTK not installed or not on PATH | Reinstall DCMTK; confirm with `which storescp` |
 | cron job doesn't run | cron daemon not running | macOS: `sudo cron` is started on demand. Linux: `systemctl status cron` |
-| Studies pile up under `/tmp/dicom_incoming` (systemd mode) | `archive-watcher.timer` not running; an `archiving.st_*` dir is a study whose archive run failed | `systemctl status archive-watcher.timer`; `journalctl -u archive-watcher`; fix the cause, then `mv -T /tmp/dicom_incoming/archiving.st_X.<epoch> /tmp/dicom_incoming/st_X` to retry that study |
+| Studies pile up under `/var/lib/dicompress/incoming` (systemd mode) | `archive-watcher.timer` not running; an `archiving.st_*` dir is a study whose archive run failed | `systemctl status archive-watcher.timer`; `journalctl -u archive-watcher`; fix the cause, then `mv -T /var/lib/dicompress/incoming/archiving.st_X.<epoch> /var/lib/dicompress/incoming/st_X` to retry that study |
 | Archive lands in `~/guest/` despite a matching local user folder | `~/<PatientID>/` doesn't exist or wasn't readable when the script ran | Confirm the folder exists; on macOS check Full Disk Access. (Falling through to `~/guest/` is *expected* when no matching folder exists — see the Testing section.) |
 | `SSH mirror: could not resolve remote directory …` | Host unreachable, key not installed, or no folder named `<PatientID>` or `guest` under any of `REMOTE_HOME_ROOTS` | Test with `ssh -o BatchMode=yes -p <port> <user>@<host> true`; (re)install pubkey per the SSH section; check `/volume1/home`, `/home`, `/Users` for the expected folder |
 | `SSH mirror: scp failed; skipping chmod.` | Network blip, or admin lacks write access to the resolved folder | Re-run the `chgrp administrators && chmod 2775` step on that folder |
 | Mirror lands in `~guest/` despite a matching user folder on the remote | The folder lives under a root not in `REMOTE_HOME_ROOTS` | Edit the `REMOTE_HOME_ROOTS` tuple near the top of `archive_study.py` |
 | `scp: Permission denied` to a user folder | Folder still owned by user with mode 755 | Run the `chgrp administrators` + `chmod 2775` commands on that folder |
-| Studies stop archiving and pile up in `/tmp/dicom_incoming/` | `config.json` is malformed; `archive_study.py` logs `Warning: malformed …` and continues without the mirror but you'll only see it in storescp's stderr | Validate: `python3 -m json.tool ~/.config/dicompress/config.json` |
+| Studies stop archiving and pile up in the staging dir (`/var/lib/dicompress/incoming`, or `/tmp/dicom_incoming` in cron mode) | `config.json` is malformed; `archive_study.py` logs `Warning: malformed …` and continues without the mirror but you'll only see it in storescp's stderr | Validate: `python3 -m json.tool ~/.config/dicompress/config.json` |
 | `Warning: base_dir … is not a directory; falling back to home.` in storescp log | `"base_dir"` in config points at a missing path | Create it (`sudo mkdir -p <path>`) and ensure the running user can write to it; or remove the `base_dir` key |
 | `tar -xf foo.tar.zst` dumps files into the current directory instead of a subdir | Archives are now flat (no `st_<timestamp>/` wrapper) | Extract into a fresh dir: `mkdir study && tar -C study -xf foo.tar.zst`. Old archives written before the flatten still have a wrapper. |
 | `SMB mirror: /mnt/dicom-mirror is not mounted; skipping.` (also a Teams error alert, if configured) | Share offline, network/firewall, or `_netdev,nofail` triggered at boot | Check `mount \| grep dicom-mirror`; try `sudo mount /mnt/dicom-mirror`; verify the share is reachable: `smbclient -L //FILESERVER -A /etc/cifs-creds-dicompress` |

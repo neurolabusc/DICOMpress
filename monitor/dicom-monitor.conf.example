@@ -10,7 +10,7 @@
 # storescp --fork (systemd mode) never makes peers queue behind a busy
 # association, so 0 is the accurate setting there; 1 matches the old
 # single-process receiver and skips probing while a peer is connected.
-#SCP_SINGLE_PROCESS=1
+#SCP_SINGLE_PROCESS=0
 
 # Restart storescp on the wedge signature (queued connections, nothing served).
 #AUTO_RESTART_ENABLED=0

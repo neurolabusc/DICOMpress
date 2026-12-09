@@ -65,7 +65,7 @@ fi
 : "${SCP_AEC:=PY_STORE_SCP}"
 : "${SCP_AET:=MONITOR}"
 : "${SCP_PROC_PATTERN:=storescp}"
-: "${SCP_SINGLE_PROCESS:=1}"
+: "${SCP_SINGLE_PROCESS:=0}"   # systemd mode runs storescp --fork
 : "${BUSY_MAX_MINUTES:=30}"
 : "${CHECK_LOCAL_SOCKETS:=1}"
 : "${FAIL_CONFIRMATIONS:=1}"
@@ -410,7 +410,7 @@ PY
 # other scanners pile up. Attributing the busy state to a queued peer names
 # the wrong machine in the alert. So prefer rows the receiver actually owns.
 busy_with_real_peer() {
-  local out line peer_ip owned="" any=""
+  local out line peer_ip owned="" any="" conn=""
   out=$(ss_sockets) || return 1
   while read -r line; do
     [ -n "$line" ] || continue
@@ -418,16 +418,16 @@ busy_with_real_peer() {
     is_self_addr "$peer_ip" && continue
     [ -n "$any" ] || any="$peer_ip"
     case "$line" in
-      *users:*) [ -n "$owned" ] || owned="$peer_ip" ;;
+      *users:*) [ -n "$owned" ] || { owned="$peer_ip"; conn=$(printf '%s' "$line" | awk '{print $4, $5}'); } ;;
     esac
   done <<EOF
 $(printf '%s\n' "$out" | awk '$1=="ESTAB"')
 EOF
 
-  if [ -n "$owned" ]; then BUSY_PEER="$owned"; return 0; fi
+  if [ -n "$owned" ]; then BUSY_PEER="$owned"; BUSY_CONN="$conn"; return 0; fi
   # No process column (not root) -- fall back to any established peer.
   if [ -n "$any" ] && ! printf '%s' "$out" | grep -q 'users:'; then
-    BUSY_PEER="$any"; return 0
+    BUSY_PEER="$any"; BUSY_CONN="$any"; return 0
   fi
   # Process column present but no row is owned: nothing is being served, even
   # though peers are connected. That is a wedge, not a transfer.
@@ -440,14 +440,20 @@ EOF
 # out -- two per run, for as long as the study lasts. That debris then trips
 # scp-accept-queue, and the monitor pages about its own footprints. So when a
 # real peer is associated, don't probe at all.
-BUSY=0; BUSY_PEER=""; BUSY_MINUTES=0
+# busy-since holds "<epoch> <local addr:port> <peer addr:port>": a new
+# connection resets it, so back-to-back per-series associations don't add up
+# into one "stuck" association.
+BUSY=0; BUSY_PEER=""; BUSY_CONN=""; BUSY_MINUTES=0
 evaluate_busy() {
-  local since_file="$STATE_DIR/busy-since" now since
+  local since_file="$STATE_DIR/busy-since" now since="" conn=""
   now=$(date +%s)
   if [ "$SCP_SINGLE_PROCESS" -eq 1 ] && busy_with_real_peer; then
     BUSY=1
-    [ -f "$since_file" ] || printf '%s\n' "$now" >"$since_file"
-    since=$(cat "$since_file" 2>/dev/null || printf '%s' "$now")
+    read -r since conn 2>/dev/null <"$since_file"
+    case "$since" in ''|*[!0-9]*) since="" ;; esac
+    if [ -z "$since" ] || [ "$conn" != "$BUSY_CONN" ]; then
+      since=$now; printf '%s %s\n' "$now" "$BUSY_CONN" >"$since_file"
+    fi
     BUSY_MINUTES=$(( (now - since) / 60 ))
   else
     BUSY=0; BUSY_PEER=""; BUSY_MINUTES=0
@@ -518,9 +524,9 @@ check_remote_scu() {
   age=$(( (now - last) / 60 ))
   hrs=$(( REMOTE_SCU_STALE_HOURS * 60 ))
   if [ "$n_estab" -gt 0 ]; then
-    record "remote-$REMOTE_SCU_LABEL" OK "$REMOTE_SCU_IP has $n_estab established association(s) on :$SCP_PORT${n_dead:+, $n_dead in CLOSE-WAIT}"
+    record "remote-$REMOTE_SCU_LABEL" OK "$REMOTE_SCU_IP has $n_estab established association(s) on :$SCP_PORT$([ "$n_dead" -gt 0 ] && printf ', %s in CLOSE-WAIT' "$n_dead")"
   elif [ "$age" -lt "$hrs" ]; then
-    record "remote-$REMOTE_SCU_LABEL" OK "no established association, last seen ${age}m ago (stale after ${REMOTE_SCU_STALE_HOURS}h)${n_dead:+; $n_dead socket(s) in CLOSE-WAIT}"
+    record "remote-$REMOTE_SCU_LABEL" OK "no established association, last seen ${age}m ago (stale after ${REMOTE_SCU_STALE_HOURS}h)$([ "$n_dead" -gt 0 ] && printf '; %s socket(s) in CLOSE-WAIT' "$n_dead")"
   elif in_quiet_hours; then
     record "remote-$REMOTE_SCU_LABEL" OK "stale ${age}m but inside quiet hours, not alerting"
   else
@@ -777,6 +783,8 @@ webhook_send() {                 # webhook_send <title> <body> <severity>
 # content that arrives inside the window is held and merged into the next
 # message. A day's worth of posts is also capped, with one notice when the cap
 # is hit so silence afterwards is explained rather than mysterious.
+# An empty body only flushes what is held, so a held alert goes out once the
+# interval passes even if no new event arrives.
 dispatch_alert() {               # dispatch_alert <title> <body> <severity>
   local title="$1" body="$2" sev="$3"
   local pb="$STATE_DIR/pending-body" pt="$STATE_DIR/pending-title"
@@ -785,11 +793,14 @@ dispatch_alert() {               # dispatch_alert <title> <body> <severity>
 
   now=$(date +%s); day=$(date +%Y%m%d); cntf="$STATE_DIR/webhook-count-$day"
 
-  printf '%s\n' "$body" >>"$pb"
-  [ -s "$pt" ] || printf '%s\n' "$title" >"$pt"
   n=$(cat "$pn" 2>/dev/null || echo 0)
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
-  n=$((n + 1)); printf '%s\n' "$n" >"$pn"
+  if [ -n "$body" ]; then
+    printf '%s\n' "$body" >>"$pb"
+    [ -s "$pt" ] || printf '%s\n' "$title" >"$pt"
+    n=$((n + 1)); printf '%s\n' "$n" >"$pn"
+  fi
+  [ -s "$pb" ] || return 0
   held=$(cat "$ps" 2>/dev/null || echo info)
   case "$sev:$held" in
     bad:*)      held=bad ;;
@@ -821,7 +832,13 @@ dispatch_alert() {               # dispatch_alert <title> <body> <severity>
   local out_title out_body
   out_title=$(head -1 "$pt")
   [ "$n" -gt 1 ] && out_title="$n events on $HOSTNAME_S"
-  out_body=$(cat "$pb")
+  # Teams rejects posts over ~28 KB; a failed post keeps the backlog, so an
+  # uncapped body would fail forever once it grew past that.
+  if [ "$(wc -c <"$pb")" -gt 16000 ]; then
+    out_body="_Older held alerts trimmed; full detail in ${LOG_FILE}._"$'\n\n'"$(tail -c 16000 "$pb" | tail -n +2)"
+  else
+    out_body=$(cat "$pb")
+  fi
   [ "$n" -gt 1 ] && out_body="_Merged $n alerts held over the last ${WEBHOOK_MIN_INTERVAL_MINUTES} minutes._"$'\n\n'"$out_body"
 
   if webhook_send "$out_title" "$out_body" "$held"; then
@@ -981,6 +998,8 @@ if [ "$ALERTS_ENABLED" -eq 1 ] &&
   fi
   body+=$'\n'"_$(date '+%Y-%m-%d %H:%M %Z') · log: ${LOG_FILE}_"
   dispatch_alert "$title" "$body" "$severity"
+elif [ "$ALERTS_ENABLED" -eq 1 ]; then
+  dispatch_alert "" "" info      # flush anything held by the rate limit
 fi
 
 log INFO "=== run end (overall=$([ $overall -eq 0 ] && echo OK || echo FAIL)) ==="

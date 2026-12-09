@@ -11,8 +11,10 @@ ExecStart=/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/convert_nifti.
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=nifti-convert
-# Up to max_per_run studies: read back from SMB, dcm2niix, copy out.
-TimeoutStartSec=3600
+# Up to max_per_run studies: read back from SMB, dcm2niix, copy out. Big
+# studies at Nice=10/idle IO can take an hour each; a kill here ledgers the
+# study in progress as failed (with an alert), so keep this well above that.
+TimeoutStartSec=12h
 # dcm2niix is CPU-heavy; never compete with storescp or the archiver.
 Nice=10
 IOSchedulingClass=idle

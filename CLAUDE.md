@@ -5,7 +5,10 @@
 Two cooperating processes:
 
 1. `storescp` (DCMTK) listens on AET `PY_STORE_SCP`, port 11112, writing
-   incoming DICOMs into `/tmp/dicom_incoming/<study>/`.
+   incoming DICOMs into `<incoming>/<study>/`: `/var/lib/dicompress/incoming`
+   in systemd mode (not `/tmp`, which Ubuntu empties at boot and which would
+   take failed `archiving.*` studies with it), `/tmp/dicom_incoming` in cron
+   mode.
 2. Once a study is complete, `archive_study.py <study-dir>` reads metadata
    from the first DICOM, tar+zstd-compresses the study, deletes the temp
    dir, and optionally mirrors the archive to a remote SSH/SCP target
@@ -176,7 +179,7 @@ Captured here so a future AI assistant clearing context isn't surprised:
   on a confirmed wedge, and pings the 172-network gateway as a NIC
   keep-alive. It reads its webhook from the same `.env` via
   `WEBHOOK_ENV_FILE` + `WEBHOOK_URL_ENV=TEAMS_WEBHOOK_ERROR`. It finds storescp by
-  `pgrep -f storescp` and never reads `/tmp/dicom_incoming`, so watcher or
+  `pgrep -f storescp` and never reads the staging dir, so watcher or
   storescp flag changes don't affect it; keep it that way. **No site
   addresses in the repo** (it is public): receiver/scanner/gateway/remote
   IPs come only from `DICOM_MONITOR_*` values (env, else the .env), never

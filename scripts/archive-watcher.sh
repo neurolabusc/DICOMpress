@@ -28,7 +28,7 @@ CONFIG_FILE="${ARCHIVE_WATCHER_CONF:-/usr/local/etc/archive-watcher.conf}"
 # shellcheck disable=SC1090
 [ -r "$CONFIG_FILE" ] && . "$CONFIG_FILE"
 
-: "${INCOMING:=/tmp/dicom_incoming}"
+: "${INCOMING:=/var/lib/dicompress/incoming}"
 : "${QUIET_SECONDS:=90}"  # must exceed storescp --dimse-timeout (60), or a paused peer's study is archived mid-transfer
 : "${ARCHIVE_CMD:=/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/archive_study.py}"
 : "${STATE_DIR:=/var/lib/archive-watcher}"
@@ -86,15 +86,20 @@ while IFS= read -r dir; do
     continue
   fi
 
-  # shortcut: an association that starts between the age check above and this
-  # rename can have one object in flight into the moved dir; the window is
-  # milliseconds against a 90 s quiet period.
   work="$INCOMING/archiving.$name.$(date +%s)"
   if ! mv "$dir" "$work"; then
     log "ERROR: could not rename $dir to $work; skipping"
     failed=$((failed + 1))
     continue
   fi
+  # An association that opened a file between the age check and the rename
+  # keeps writing into $work; archiving then would tar a partial object and
+  # rmtree the rest. Wait for open fds under $work (/proc, same uid as
+  # storescp) to close; --dimse-timeout (60 s) < QUIET_SECONDS bounds a stall.
+  for _ in $(seq "$QUIET_SECONDS"); do
+    find /proc/[0-9]*/fd -lname "$work/*" -print -quit 2>/dev/null | grep -q . || break
+    sleep 1
+  done
   $ARCHIVE_CMD "$work"; rc=$?
   if [ "$rc" -eq 0 ] && [ ! -d "$work" ]; then
     log "study $name archived"

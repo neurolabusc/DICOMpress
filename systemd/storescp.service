@@ -11,7 +11,10 @@ User=radmin
 Group=dicomusers
 EnvironmentFile=-/home/radmin/.config/dicompress/.env
 
-ExecStartPre=/bin/mkdir -p /tmp/dicom_incoming
+# Not /tmp: Ubuntu empties /tmp at boot, and a study the watcher left as
+# archiving.* (or one still inside the quiet period) is the only copy.
+StateDirectory=dicompress/incoming
+StateDirectoryMode=0750
 
 # --fork gives every association its own child process, so one peer that
 # stops talking can no longer block the others. It is incompatible with
@@ -23,7 +26,7 @@ ExecStartPre=/bin/mkdir -p /tmp/dicom_incoming
 # archives. st_<StudyInstanceUID> is the same dir across associations.
 ExecStart=/usr/bin/storescp 11112 \
     --aetitle PY_STORE_SCP \
-    --output-directory /tmp/dicom_incoming \
+    --output-directory /var/lib/dicompress/incoming \
     --sort-on-study-uid st \
     --fork \
     --promiscuous \

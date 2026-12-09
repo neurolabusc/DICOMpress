@@ -88,10 +88,11 @@ STUDY_WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*_study$", re.IGNORECASE)
 
 
 def study_folder(study_description):
+    """The <word> of the first `<word>_study` in the description, or None."""
     for word in re.split(r"[\s^]+", str(study_description or "")):
         if STUDY_WORD_RE.match(word):
             return word[: -len("_study")].lower()
-    return UNSORTED_FOLDER
+    return None
 
 
 def field_folder(field_strength):
@@ -158,7 +159,7 @@ def destination_for(archive, study_desc, field):
     # then delete every session in it.
     if stem in ("", ".", ".."):
         raise RuntimeError(f"refusing archive name {archive.name!r}")
-    return archive.parent / study_folder(study_desc) / field_folder(field) / stem
+    return archive.parent / (study_folder(study_desc) or UNSORTED_FOLDER) / field_folder(field) / stem
 
 
 class NoStudyWord(Exception):
@@ -180,7 +181,7 @@ def convert(archive, dry_run=False, require_study=False):
         extract_archive(archive, dicom_dir)
 
         study_desc, field = read_metadata(dicom_dir)
-        if require_study and study_folder(study_desc) == UNSORTED_FOLDER:
+        if require_study and study_folder(study_desc) is None:
             raise NoStudyWord(f"StudyDescription {study_desc!r} has no <word>_study")
         dest = destination_for(archive, study_desc, field)
         if dry_run:
@@ -254,11 +255,10 @@ def _record(archive, st, status, detail):
         fh.write(line + "\n")
 
 
-def _already_handled(archive, ledger, retry_failed):
+def _already_handled(archive, st, ledger, retry_failed):
     e = ledger.get(str(archive))
     if not e:
         return False
-    st = archive.stat()
     if (e.get("size"), e.get("mtime")) != (st.st_size, int(st.st_mtime)):
         return False  # archive replaced since; convert the new one
     return e.get("status") in ("ok", "skipped") or not retry_failed
@@ -276,6 +276,15 @@ def process(archive, dry_run, require_study=False):
         if not dry_run:
             _record(archive, st, "skipped", e)
         return True
+    except SystemExit:
+        # SIGTERM (TimeoutStartSec or a stop). Ledger it, or a study that
+        # always outlives the timeout would be retried first on every run.
+        if not dry_run:
+            msg = f"NIfTI conversion of {archive} stopped by SIGTERM (timeout or stop)"
+            print(msg)
+            _record(archive, st, "failed", "stopped by SIGTERM")
+            send_teams_alert(msg + " (skipped on later runs until --retry-failed)", level="error")
+        raise
     except Exception as e:
         msg = f"NIfTI conversion failed for {archive}: {type(e).__name__}: {e}"
         print(msg)
@@ -371,19 +380,20 @@ def main():
     for lab in lab_folders(mount):
         for archive in sorted(lab.glob("*.tar.zst")):
             try:
-                if archive.stat().st_mtime < cutoff_ts:
-                    continue  # on the share before convert_from
+                st = archive.stat()
             except FileNotFoundError:
                 continue  # removed from the share since the glob
+            if st.st_mtime < cutoff_ts:
+                continue  # on the share before convert_from
             # Only studies named `<word>_study` are converted on the timer.
             # sanitize() turns that `_` into `-` in the archive name, so a
             # name without "-study" can't qualify: skip it without unpacking.
             # A name with it is checked properly against the raw tag inside.
             if "-study" not in archive.name.lower():
                 continue
-            if _already_handled(archive, ledger, args.retry_failed):
+            if _already_handled(archive, st, ledger, args.retry_failed):
                 continue
-            if budget <= 0 and not args.dry_run:
+            if budget <= 0:
                 print("max_per_run reached; the rest wait for the next run.")
                 return 1 if failures else 0
             if not mount.is_mount():
