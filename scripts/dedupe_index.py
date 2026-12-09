@@ -9,13 +9,16 @@ caught too, and reports the duplicates already on disk.
 
 It reads every local archive under base_dir (one level down:
 <base_dir>/<folder>/*.tar.zst) once, taking the StudyInstanceUID from the
-first readable DICOM and the SOP Instance UIDs from the member names. Archives
-already recorded are skipped, so re-running it is cheap. Nothing is deleted.
+first readable DICOM (with the routing key, PatientID + StudyDescription)
+and the SOP Instance UIDs from the member names. An archive with a member not
+named the storescp way is skipped. Archives already recorded are skipped, so
+re-running it is cheap. Nothing is deleted.
 
-The report (TSV) lists, per study, every archive whose images all appear in
-archives listed as KEEP: the larger / older copy is kept, re-sends and
+The report (TSV) lists, per study and routing key, every archive whose images
+all appear in archives listed as KEEP: the larger / older copy is kept, re-sends and
 subsets are REDUNDANT. Paths of the same file on the SMB mirror (DataHub) and
-the NAS backup are included, for manual cleanup there.
+the NAS backup are included, for manual cleanup there, unless the archive
+name is not unique locally (then "?").
 
 Usage:
     dedupe_index.py                      # index new archives, write report
@@ -31,8 +34,10 @@ from pathlib import Path
 import pydicom
 import zstandard as zstd
 
-from archive_study import (BASE_DIR, CONFIG, SEEN_DIR, STUDY_UID_RE,
-                           record_instances, sop_uid)
+from collections import Counter
+
+from archive_study import (BASE_DIR, CONFIG, SEEN_DIR, STUDY_UID_RE, read_records,
+                           record_instances, routing_key, sop_uid)
 
 HEAD_BYTES = 4 << 20  # enough for any DICOM header; pixel data comes last
 
@@ -49,8 +54,8 @@ def recorded_archives():
 
 
 def read_archive(path):
-    """(StudyInstanceUID or None, [SOP Instance UIDs]) for one archive."""
-    study_uid, uids = None, []
+    """(StudyInstanceUID or None, routing key, [SOP Instance UIDs or None])."""
+    study_uid, key, uids = None, None, []
     with open(path, "rb") as fh, zstd.ZstdDecompressor().stream_reader(fh) as r, \
             tarfile.open(fileobj=r, mode="r|") as tar:
         for m in tar:
@@ -62,9 +67,10 @@ def read_archive(path):
                 try:
                     ds = pydicom.dcmread(io.BytesIO(head), stop_before_pixels=True, force=True)
                     study_uid = str(getattr(ds, "StudyInstanceUID", "")) or None
+                    key = routing_key(ds)
                 except Exception as e:  # a non-DICOM member: try the next one
                     print(f"  {m.name}: not readable as DICOM ({type(e).__name__})")
-    return study_uid, uids
+    return study_uid, key, uids
 
 
 def index_existing():
@@ -75,14 +81,17 @@ def index_existing():
     for i, a in enumerate(todo, 1):
         print(f"[{i}/{len(todo)}] {a}", flush=True)
         try:
-            study_uid, uids = read_archive(a)
+            study_uid, key, uids = read_archive(a)
         except (OSError, tarfile.TarError, zstd.ZstdError) as e:
             print(f"  unreadable, skipped: {type(e).__name__}: {e}")
             continue
         if not study_uid or not STUDY_UID_RE.fullmatch(study_uid):
             print(f"  no usable StudyInstanceUID ({study_uid!r}), skipped")
             continue
-        record_instances(study_uid, a, uids)
+        if None in uids:
+            print("  member not named <modality>.<SOPInstanceUID>, skipped")
+            continue
+        record_instances(study_uid, a, key, uids)
 
 
 def mirror_paths(name, roots):
@@ -97,16 +106,19 @@ def mirror_paths(name, roots):
 def report(out_path):
     roots = [(CONFIG.get("smb") or {}).get("mount_point"),
              (CONFIG.get("nas_backup") or {}).get("mount_point")]
+    # Mirrors use other folders, so a mirror copy is matched by name alone.
+    local_names = Counter(p.name for p in BASE_DIR.glob("*/*.tar.zst"))
+
+    def mirrors(name):
+        return mirror_paths(name, roots) if local_names[name] == 1 else "?"
+
     rows, n_red, bytes_red = [], 0, 0
-    for study_dir in sorted(p for p in SEEN_DIR.iterdir() if p.is_dir()):
-        recs = []
-        for rec in study_dir.glob("*.uids"):
-            lines = rec.read_text().splitlines()
-            if not lines or not lines[0].startswith("# "):
-                continue
-            a = Path(lines[0][2:])
-            if a.is_file():
-                recs.append((a, set(lines[1:])))
+    groups = {}
+    study_dirs = sorted(p for p in SEEN_DIR.iterdir() if p.is_dir()) if SEEN_DIR.is_dir() else []
+    for study_dir in study_dirs:
+        for a, key, uids in read_records(study_dir.name):
+            groups.setdefault((study_dir.name, key), []).append((a, uids))
+    for (study, _key), recs in sorted(groups.items()):
         if len(recs) < 2:
             continue
         # Keep the most complete copy first; among equals, the oldest.
@@ -116,13 +128,12 @@ def report(out_path):
             if uids <= covered:
                 n_red += 1
                 bytes_red += a.stat().st_size
-                rows.append(("REDUNDANT", study_dir.name, str(a), len(uids),
-                             ";".join(k.name for k in kept), mirror_paths(a.name, roots)))
+                rows.append(("REDUNDANT", study, str(a), len(uids),
+                             ";".join(k.name for k in kept), mirrors(a.name)))
             else:
                 kept.append(a)
                 covered |= uids
-                rows.append(("KEEP", study_dir.name, str(a), len(uids), "",
-                             mirror_paths(a.name, roots)))
+                rows.append(("KEEP", study, str(a), len(uids), "", mirrors(a.name)))
     with open(out_path, "w") as fh:
         fh.write("action\tstudy_uid\tlocal_archive\timages\tcovered_by\tmirror_copies\n")
         for r in rows:

@@ -275,12 +275,20 @@ Captured here so a future AI assistant clearing context isn't surprised:
 - `process_study` compares the incoming files' SOP Instance UIDs (from the
   storescp file name `<modality>.<SOPInstanceUID>`, no DICOM parsing) with
   records in `seen/<StudyInstanceUID>/<folder>__<archive>.uids` (line 1
-  `# <archive path>`, then one UID per line, 0600, written atomically).
+  `# <archive path>`, line 2 `# key <PatientID>\t<StudyDescription>`
+  (sanitized), then one UID per line, 0600, written atomically). Only
+  records with the same key count: a re-send that fixes the tags must
+  archive again. (Creating `~/<PatientID>/` after a guest/ archive does not
+  change the key, so that re-send is still a duplicate.) A file name not of that form is never "known".
   All known: rmtree + `Duplicate ignored` log post, return. Some known:
   those files are unlinked before the tar, so the archive holds only new
   images. The record is written right after the local archive.
-- A record counts only while its archive exists; that is the escape hatch
-  for deleting a bad archive. Keep it.
+- The tar is written to `.<name>.<pid>.part` and `os.link`ed to a free name
+  (retry on `FileExistsError`). Never write the final name directly: a
+  partial file there would match a stale record and swallow a good re-send.
+- A record counts only while its archive exists and is not newer than the
+  record (so a later archive reusing a deleted one's name isn't vouched for);
+  deleting a bad archive is the escape hatch. Keep it.
 - A StudyInstanceUID that isn't digits/dots (<=64) skips the check rather
   than becoming a path component. Keep `STUDY_UID_RE.fullmatch`.
 - This is the only dedupe point: the SMB mirror, converter and NAS backup
