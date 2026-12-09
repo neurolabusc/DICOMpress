@@ -449,7 +449,7 @@ def archive_key(ds):
 
 
 def read_records(study_uid):
-    """[(archive Path, routing key, set of UIDs)] for this study's live records."""
+    """[(archive Path, archive key, set of UIDs)] for this study's live records."""
     out = []
     d = SEEN_DIR / study_uid
     if not d.is_dir():
@@ -689,8 +689,8 @@ def process_study(study_dir):
                 if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK):
                     raise
                 # No hard links (exFAT, some CIFS/NFS): claim the name with an
-                # O_EXCL placeholder, then replace it. The placeholder is newer
-                # than any old record, so no record vouches for it meanwhile.
+                # O_EXCL placeholder, then replace it. The placeholder's mtime
+                # matches no record stamp, so no record vouches for it meanwhile.
                 try:
                     os.close(os.open(final_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
                 except FileExistsError:
