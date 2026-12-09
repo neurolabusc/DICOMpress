@@ -68,7 +68,11 @@ grep -n INCOMING /usr/local/etc/archive-watcher.conf        # delete it: the new
 #   ssh radmin@<receiver> "mkdir -p $D"
 #   cd ~/Developer/DICOMpress && scp -r scripts systemd docs DICOMs radmin@<receiver>:$D/
 cd ~/DICOMpress-deploy-YYYYMMDD
-sudo install -m 755 scripts/archive-watcher.sh /usr/local/bin/
+sudo install -m 755 scripts/archive-watcher.sh scripts/archive_study.py \
+                    scripts/dedupe_index.py /usr/local/bin/
+# Record existing archives so their re-sends count as duplicates from now on
+# (reads every local archive once; deletes nothing).
+sudo -u radmin -H /home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/dedupe_index.py
 sudo install -m 644 systemd/storescp.service systemd/archive-watcher.service \
                     systemd/archive-watcher.timer /etc/systemd/system/
 sudo systemctl daemon-reload
