@@ -270,6 +270,38 @@ Captured here so a future AI assistant clearing context isn't surprised:
   send real identifiers; don't add more tag values to the log payload
   casually.
 
+## Duplicate detection
+
+- `process_study` compares the incoming files' SOP Instance UIDs (from the
+  storescp file name `<modality>.<SOPInstanceUID>`, no DICOM parsing) with
+  records in `seen/<StudyInstanceUID>/<sha256(archive path)[:32]>.uids` (line 1
+  `# <archive path>`, line 2 `# key [<ARCHIVE_KEY_TAGS values>]`: every tag behind the archive's
+  folder and name, raw, JSON (sanitize() would make `ABC_DEF` and `ABC-DEF`
+  one key),
+  then one UID per line, 0600, written atomically). Only
+  records with the same key count: a re-send that fixes the tags must
+  archive again. (Creating `~/<PatientID>/` after a guest/ archive does not
+  change the key, so that re-send is still a duplicate.) A file name not of that form is never "known".
+  All known: rmtree + `Duplicate ignored` log post, return. Some known:
+  those files are unlinked before the tar, so the archive holds only new
+  images. The record is written right after the local archive.
+- The tar is written to `.archiving.<pid>.<random>.part` (short: archive
+  names can near NAME_MAX; leftovers over a day old are swept) and
+  `os.link`ed to a free name (retry on `FileExistsError`; where the
+  filesystem has no hard links, an O_EXCL placeholder then `os.replace`). Never write the final name directly: a
+  partial file there would match a stale record and swallow a good re-send.
+  A failed record write alerts but doesn't stop the mirrors.
+- A record counts only while its archive exists with the mtime stamped on
+  the record (`os.utime`; not the record's write time, which a NAS clock
+  would skew), so a later archive reusing a deleted one's name isn't vouched for;
+  deleting a bad archive is the escape hatch. Keep it.
+- A StudyInstanceUID that isn't digits/dots (<=64) skips the check rather
+  than becoming a path component. Keep `STUDY_UID_RE.fullmatch`.
+- This is the only dedupe point: the SMB mirror, converter and NAS backup
+  see only what gets archived. `scripts/dedupe_index.py` back-fills records
+  from existing local archives and writes a KEEP/REDUNDANT report; it never
+  deletes.
+
 ## NIfTI conversion (convert_nifti.py)
 
 - Separate timer (`systemd/nifti-convert.*`), not a step in
@@ -334,6 +366,8 @@ Captured here so a future AI assistant clearing context isn't surprised:
   lists the watcher's overridable knobs.
 - `monitor/dicom-monitor.sh` (+ `.env.example`, `.conf.example`) — the
   optional health monitor; addresses and webhook from the environment.
+- `scripts/dedupe_index.py` — records existing archives for duplicate
+  detection and reports duplicates already on disk (read-only).
 - `scripts/nas_backup.py` — add-only rsync of DataHub archives to a second
   NAS (timer); imports `CONFIG` from `archive_study.py`.
 - `scripts/config.example.json` — template for `~/.config/dicompress/config.json`.

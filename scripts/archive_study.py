@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import os
 import sys
+import errno
+import hashlib
+import time
 import json
 import fcntl
 import shlex
@@ -71,7 +74,9 @@ def sanitize(text):
 
 def get_unique_path(target_path):
     """Appends a, b, c suffix if file exists."""
-    if not target_path.exists():
+    # lexists: a dangling symlink makes os.link fail with FileExistsError,
+    # so treating it as free would loop forever in process_study.
+    if not os.path.lexists(target_path):
         return target_path
 
     stem = target_path.name.removesuffix('.tar.zst')
@@ -82,7 +87,7 @@ def get_unique_path(target_path):
     while True:
         suffix = suffixes[counter] if counter < len(suffixes) else str(counter)
         new_path = target_path.parent / f"{stem}_{suffix}{ext}"
-        if not new_path.exists():
+        if not os.path.lexists(new_path):
             return new_path
         counter += 1
 
@@ -398,6 +403,92 @@ def mirror_to_smb(local_path, study_desc, retrying=False):
 MIRROR_FUNCS = {"ssh": mirror_to_ssh, "smb": mirror_to_smb}
 
 
+# --- Duplicate detection ----------------------------------------------------
+# Scanners re-send studies (automatic sends, retries, manual re-sends), and
+# every re-send used to become another archive, DataHub copy, NIfTI
+# conversion and NAS backup. Each archived study is recorded here as the set
+# of SOP Instance UIDs it holds, one file per archive:
+#   seen/<StudyInstanceUID>/<sha256 of archive path, 32 hex>.uids
+#   (hashed: <folder>__<archive name> could pass NAME_MAX for long CJK names)
+#   line 1: "# <archive path>", line 2: "# key <archive key>", then one SOP
+#   Instance UID per line.
+# An incoming study whose images were all archived before, under the same
+# archive key, is discarded; one with some new images is archived with only
+# the new ones. The key is the raw tags that decide an archive's folder and
+# name, so a re-send that corrects any of them is archived again; raw,
+# because sanitize() would map a fix like ABC_DEF -> ABC-DEF to the same key. A
+# record counts only while its archive exists with the mtime the record was
+# stamped with (a later archive reusing the name is not the recorded one; the
+# stamp, not the record's own write time, so a NAS clock can't skew it), so
+# deleting a bad archive lets a re-send through again. scripts/dedupe_index.py builds records
+# for archives made before this existed and reports duplicates already on disk.
+SEEN_DIR = CONFIG_PATH.with_name("seen")
+# StudyInstanceUIDs are digits and dots (max 64). Anything else is not used
+# as a directory name; such a study is archived without duplicate checks.
+STUDY_UID_RE = re.compile(r"[0-9][0-9.]{0,63}")
+# storescp names each file <modality>.<SOPInstanceUID> (e.g. MRe.1.3.12…);
+# tar members keep the same names.
+STORESCP_NAME_RE = re.compile(r"[A-Za-z0-9]+\.([0-9][0-9.]{0,63})")
+
+
+def sop_uid(path):
+    """SOP Instance UID from a storescp file name, or None for any other name
+    (such a file is never treated as already archived)."""
+    m = STORESCP_NAME_RE.fullmatch(Path(path).name)
+    return m.group(1) if m else None
+
+
+ARCHIVE_KEY_TAGS = ("PatientID", "StudyDescription", "PatientName", "StationName",
+                    "StudyDate", "StudyTime")
+
+
+def archive_key(ds):
+    """Raw tags that decide an archive's folder and name, as one line (JSON
+    escapes newlines)."""
+    return json.dumps([str(getattr(ds, t, "")) for t in ARCHIVE_KEY_TAGS], ensure_ascii=False)
+
+
+def read_records(study_uid):
+    """[(archive Path, archive key, set of UIDs)] for this study's live records."""
+    out = []
+    d = SEEN_DIR / study_uid
+    if not d.is_dir():
+        return out
+    for rec in sorted(d.glob("*.uids")):
+        try:
+            lines = rec.read_text().splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            # Only an optimisation: an unreadable record must not block archiving.
+            print(f"Duplicate check: ignoring unreadable record {rec}: {e}")
+            continue
+        if len(lines) < 2 or not lines[0].startswith("# ") or not lines[1].startswith("# key "):
+            print(f"Duplicate check: ignoring malformed record {rec}")
+            continue
+        archive = Path(lines[0][2:])
+        try:
+            if archive.stat().st_mtime_ns != rec.stat().st_mtime_ns:
+                continue
+        except OSError:  # gone, or unreachable: not vouched for
+            continue
+        out.append((archive, lines[1][6:], set(lines[2:])))
+    return out
+
+
+def record_instances(study_uid, archive, key, uids):
+    """Write (atomically, 0600) the record for one archive."""
+    SEEN_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    d = SEEN_DIR / study_uid
+    d.mkdir(exist_ok=True, mode=0o700)
+    rec = d / f"{hashlib.sha256(str(archive).encode()).hexdigest()[:32]}.uids"
+    tmp = rec.with_suffix(".uids.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f"# {archive}\n# key {key}\n" + "".join(f"{u}\n" for u in sorted(uids)))
+    # Stamp the archive's own mtime (see SEEN_DIR) on the record.
+    os.utime(tmp, ns=(time.time_ns(), archive.stat().st_mtime_ns))
+    os.replace(tmp, rec)
+
+
 def retry_pending_mirrors():
     """Re-attempt every queued mirror. Returns (succeeded, still_pending).
 
@@ -500,12 +591,48 @@ def process_study(study_dir):
         # turn the archive_name into an unintended subdirectory.
         study_date = re.sub(r'[^0-9]', '', str(getattr(ds, 'StudyDate', '00000000')))
         study_time = re.sub(r'[^0-9]', '', str(getattr(ds, 'StudyTime', '000000')))[:6]
+        study_uid = str(getattr(ds, 'StudyInstanceUID', ''))
+        key = archive_key(ds)
     except Exception as e:
         print(f"Error reading DICOM: {e}")
         # The study dir is left in place for manual recovery, so this return
         # is otherwise invisible in Teams — alert explicitly.
         send_teams_alert(f"Error reading DICOM metadata in {study_path}: {e}", level="error")
         return
+
+    # Duplicate check (see SEEN_DIR). An exact re-send is discarded here, so
+    # nothing is archived, mirrored, converted or backed up for it; a partial
+    # one loses its already-archived files before the tar is built.
+    dedupe = bool(STUDY_UID_RE.fullmatch(study_uid))
+    already = {}
+    if dedupe:
+        known = {}  # {SOP Instance UID: archive Path} already archived under this key
+        for archive, rec_key, uids in read_records(study_uid):
+            if rec_key == key:
+                for uid in uids:
+                    known.setdefault(uid, archive)
+        already = {f: known[sop_uid(f)] for f in dicom_files if sop_uid(f) in known}
+    if already and len(already) == len(dicom_files):
+        where = ", ".join(sorted({a.name for a in already.values()}))
+        shutil.rmtree(study_path)
+        # Archive names only: no further tag values in the log payload.
+        msg = (f"Duplicate ignored: all {len(dicom_files)} file(s) were already archived in {where}"
+               " (delete that archive to accept a re-send)")
+        send_teams_alert(msg, level="log")
+        succeeded, pending = retry_pending_mirrors()
+        if succeeded:
+            msg += f"; retried {len(succeeded)} queued mirror(s) OK"
+        if pending:
+            msg += f"; {pending} mirror(s) still pending retry"
+        return msg  # printed by __main__, like the archive summary
+    for f in already:
+        f.unlink()
+    new_files = [f for f in dicom_files if f not in already]
+    skipped_note = ""
+    if already:
+        where = ", ".join(sorted({a.name for a in already.values()}))
+        skipped_note = f"; {len(already)} already archived in {where}, skipped"
+        print(f"{len(already)} of {len(dicom_files)} file(s) already archived; archiving {len(new_files)} new")
 
     # Determine destination folder
     dest_folder = BASE_DIR / patient_id
@@ -525,25 +652,72 @@ def process_study(study_dir):
         if item:
             parts.append(item)
     archive_name = "_".join(parts) + ".tar.zst"
-    final_path = get_unique_path(dest_folder / archive_name)
 
     # Create Compressed Archive — add files at the archive root, not under
     # the storescp st_<timestamp>/ parent dir. tarfile.add recurses into
     # subdirs and preserves their names (in case storescp ever produces them).
-    print(f"Archiving {study_path} to {final_path}...")
-    with open(final_path, 'wb') as f:
-        cctx = zstd.ZstdCompressor(level=3)
-        with cctx.stream_writer(f) as compressor:
-            with tarfile.open(fileobj=compressor, mode='w|') as tar:
-                for child in sorted(study_path.iterdir()):
-                    tar.add(child, arcname=child.name)
+    # Written to a hidden per-process .part file, then hard-linked to a free
+    # name: a crash never leaves a partial .tar.zst under the final name (a
+    # duplicate record could vouch for it), and concurrent cron-mode runs
+    # can't both pick the same name (link fails if it exists).
+    # Short random name: the archive name may already be near NAME_MAX, and a
+    # killed run's leftover can't collide with a later run reusing its PID.
+    for stale in dest_folder.glob(".archiving.*.part"):
+        try:
+            if time.time() - stale.stat().st_mtime > 86400:  # a live write touches it constantly
+                stale.unlink()
+        except FileNotFoundError:
+            pass
+    tmp_path = dest_folder / f".archiving.{os.getpid()}.{os.urandom(4).hex()}.part"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        print(f"Archiving {study_path} to {dest_folder}...")
+        with os.fdopen(fd, 'wb') as f:
+            cctx = zstd.ZstdCompressor(level=3)
+            with cctx.stream_writer(f) as compressor:
+                with tarfile.open(fileobj=compressor, mode='w|') as tar:
+                    for child in sorted(study_path.iterdir()):
+                        tar.add(child, arcname=child.name)
+        while True:
+            final_path = get_unique_path(dest_folder / archive_name)
+            try:
+                os.link(tmp_path, final_path)
+                break
+            except FileExistsError:
+                continue
+            except OSError as e:
+                if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK):
+                    raise
+                # No hard links (exFAT, some CIFS/NFS): claim the name with an
+                # O_EXCL placeholder, then replace it. The placeholder's mtime
+                # matches no record stamp, so no record vouches for it meanwhile.
+                try:
+                    os.close(os.open(final_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+                except FileExistsError:
+                    continue
+                try:
+                    os.replace(tmp_path, final_path)
+                except OSError:
+                    final_path.unlink(missing_ok=True)  # don't leave an empty archive
+                    raise
+                break
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    if dedupe:
+        try:
+            record_instances(study_uid, final_path, key, filter(None, map(sop_uid, new_files)))
+        except OSError as e:
+            # The archive is safe; only duplicate detection for it is lost.
+            print(f"Duplicate record not written for {final_path}: {e}")
+            send_teams_alert(f"Duplicate record not written for {final_path}: {e}", level="error")
 
     # Transfer-log entry 1 of 2: the study is safely archived locally. Posted
     # before the mirrors run so it always precedes that archive's
     # "Transferred" entry (entry 2 of 2, posted by _mirror_succeeded).
     size_mb = final_path.stat().st_size / 1_000_000
     send_teams_alert(
-        f"Received: {final_path.name} ({len(dicom_files)} file(s), {size_mb:.1f} MB) -> {final_path}",
+        f"Received: {final_path.name} ({len(new_files)} file(s), {size_mb:.1f} MB) -> {final_path}{skipped_note}",
         level="log",
     )
 
@@ -565,7 +739,7 @@ def process_study(study_dir):
     shutil.rmtree(study_path)
     print("Cleanup complete.")
 
-    summary = f"Archived {len(dicom_files)} file(s) to {final_path} ({size_mb:.1f} MB)"
+    summary = f"Archived {len(new_files)} file(s) to {final_path} ({size_mb:.1f} MB){skipped_note}"
     for name, ok in mirror_results.items():
         if ok is not None:
             summary += f"; {name} mirror {'OK' if ok else 'FAILED (queued for retry)'}"

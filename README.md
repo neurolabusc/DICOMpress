@@ -565,6 +565,39 @@ BIDS sidecar, anonymized, `<protocol>_<series>` names); override with
 (always redoes them): `convert_nifti.py /mnt/dicom-mirror/rordenlab/X.tar.zst`.
 
 
+## Duplicate studies
+
+Scanners re-send studies (automatic sends, retries, manual re-sends). Each
+archive is recorded in `~/.config/dicompress/seen/<StudyInstanceUID>/` as the
+set of SOP Instance UIDs it holds, with the tags behind the archive's folder
+and name (PatientID, StudyDescription, PatientName, StationName, StudyDate,
+StudyTime), and `archive_study.py` checks every incoming study against it. A
+re-send that changes any of those (e.g. to fix where it is routed or named)
+is not a duplicate and is archived again:
+
+- **Every image already archived:** the copy is discarded and
+  `Duplicate ignored: … already archived in <archive>` is posted to
+  `TEAMS_WEBHOOK_LOG`. Nothing is archived, mirrored, converted or backed up.
+- **Some images new:** only the new ones are archived (as a `_a`, `_b`, …
+  archive); the `Received:` entry notes how many were skipped and where they
+  already are.
+- A record counts only while its archive exists, so deleting a bad archive
+  lets the next re-send through. Archives are written to a hidden `.part`
+  file and appear under their name only when complete.
+
+For archives made before this, and to list duplicates already on disk:
+
+```bash
+/home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/dedupe_index.py   # reads every local archive once
+less ~/dedupe-report.tsv
+```
+
+The report marks each archive KEEP or REDUNDANT (all its images are in a
+KEEP archive of the same study and tags) with the same
+file's DataHub and NAS paths (`?` when two local archives share the name). It deletes
+nothing; remove redundant copies by hand. Re-running only reads archives
+it has not seen; `--report-only` skips reading entirely.
+
 ## Optional: back up archives to a second NAS
 
 `scripts/nas_backup.py` copies every `.tar.zst` from the SMB mirror to a
@@ -663,6 +696,7 @@ config file for a single-process (cron-mode) receiver.
     ├── start_storescp.sh        # cron mode: launches storescp with --exec-on-eostudy
     ├── archive-watcher.sh       # systemd mode: archives quiet study dirs (run by the timer)
     ├── archive_study.py         # sorts & compresses each completed study
+    ├── dedupe_index.py          # records existing archives for duplicate detection; duplicates report
     ├── nas_backup.py            # add-only rsync of DataHub archives to a second NAS (timer)
     ├── convert_nifti.py         # dcm2niix lab-folder archives into <study>/<3T|7T>/ (timer)
     ├── teams_notifier.py        # optional Microsoft Teams webhook alerts

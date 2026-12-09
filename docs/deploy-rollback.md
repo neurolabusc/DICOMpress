@@ -16,11 +16,13 @@ What a deploy changes on the server:
 | `/etc/systemd/system/nifti-convert.{service,timer}`, `/usr/local/bin/convert_nifti.py` | new, optional |
 | `/etc/systemd/system/dicompress-retry-mirrors.{service,timer}` | new; replaces the `*/15 … --retry-mirrors` line in radmin's crontab |
 | `/etc/systemd/system/dicompress-nas-backup.{service,timer}`, `/usr/local/bin/nas_backup.py`, NAS mount in `/etc/fstab` | new, optional; add-only backup to a second NAS |
+| `/usr/local/bin/archive_study.py` (duplicate detection), `/usr/local/bin/dedupe_index.py`, `~/.config/dicompress/seen/` | re-sent images are discarded; roll back by restoring the old `archive_study.py` from the snapshot (`seen/` is then ignored) |
 | venv | `pip install dcm2niix` (new, only used by the converter) |
 | `~/.config/dicompress/config.json` | optional new `"nifti"` block |
 
 `archive_study.py` reads metadata from the first file in sorted order (the
-same file the converter reads); `teams_notifier.py` is unchanged.
+same file the converter reads) and gains duplicate detection (README
+"Duplicate studies"); `teams_notifier.py` is unchanged.
 
 The health monitor (`monitor/dicom-monitor.sh` → `/usr/local/bin/`) moves
 from `/etc/cron.d/dicom-monitor` to a root `dicom-monitor.timer`, and its
@@ -39,7 +41,7 @@ sudo mkdir -p "$B"
 sudo cp -a /etc/systemd/system/storescp.service \
            /etc/systemd/system/archive-watcher.service \
            /etc/systemd/system/archive-watcher.timer \
-           /usr/local/bin/archive-watcher.sh "$B"/
+           /usr/local/bin/archive-watcher.sh /usr/local/bin/archive_study.py "$B"/
 sudo cp -a /usr/local/etc/archive-watcher.conf "$B"/ 2>/dev/null   # if present
 sudo cp -a /home/radmin/.config/dicompress/config.json "$B"/
 /home/radmin/DICOMpress-venv/bin/pip freeze | sudo tee "$B"/pip-freeze.txt >/dev/null
@@ -76,6 +78,11 @@ sudo systemctl restart storescp.service
 sudo systemctl stop archive-watcher.timer
 sudo flock /var/lib/archive-watcher/.lock \
   sudo -u radmin sh -c 'for d in /tmp/dicom_incoming/st_* /tmp/dicom_incoming/archiving.*; do [ -e "$d" ] && mv -T "$d" "/var/lib/dicompress/incoming/${d##*/}"; done; true'
+# Still with no watcher pass running: install duplicate detection and record
+# existing archives first, so no re-send slips through before the backfill
+# (reads every local archive once; deletes nothing; studies wait in incoming).
+sudo install -m 755 scripts/archive_study.py scripts/dedupe_index.py /usr/local/bin/
+sudo -u radmin -H /home/radmin/DICOMpress-venv/bin/python3 /usr/local/bin/dedupe_index.py
 sudo systemctl start archive-watcher.timer
 ```
 
@@ -106,7 +113,7 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
    B=/var/backups/dicompress-YYYYMMDD-HHMMSS
    sudo install -m 644 "$B"/storescp.service "$B"/archive-watcher.service \
                        "$B"/archive-watcher.timer /etc/systemd/system/
-   sudo install -m 755 "$B"/archive-watcher.sh /usr/local/bin/
+   sudo install -m 755 "$B"/archive-watcher.sh "$B"/archive_study.py /usr/local/bin/
    [ -f "$B"/archive-watcher.conf ] && sudo install -m 644 "$B"/archive-watcher.conf /usr/local/etc/
    sudo systemctl daemon-reload
    sudo systemctl restart storescp.service       # scanner idle, as for the deploy
