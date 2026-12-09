@@ -71,7 +71,9 @@ def sanitize(text):
 
 def get_unique_path(target_path):
     """Appends a, b, c suffix if file exists."""
-    if not target_path.exists():
+    # lexists: a dangling symlink makes os.link fail with FileExistsError,
+    # so treating it as free would loop forever in process_study.
+    if not os.path.lexists(target_path):
         return target_path
 
     stem = target_path.name.removesuffix('.tar.zst')
@@ -82,7 +84,7 @@ def get_unique_path(target_path):
     while True:
         suffix = suffixes[counter] if counter < len(suffixes) else str(counter)
         new_path = target_path.parent / f"{stem}_{suffix}{ext}"
-        if not new_path.exists():
+        if not os.path.lexists(new_path):
             return new_path
         counter += 1
 
@@ -408,8 +410,9 @@ MIRROR_FUNCS = {"ssh": mirror_to_ssh, "smb": mirror_to_smb}
 #   Instance UID per line.
 # An incoming study whose images were all archived before, under the same
 # routing key, is discarded; one with some new images is archived with only
-# the new ones. The key (sanitized PatientID + StudyDescription) decides where
-# an archive lands, so a re-send that corrects either is archived again. A
+# the new ones. The key (raw PatientID + StudyDescription) decides where an
+# archive lands, so a re-send that corrects either is archived again; raw,
+# because sanitize() would map a fix like ABC_DEF -> ABC-DEF to the same key. A
 # record counts only while its archive exists and is not newer than the record
 # (a later archive reusing the name is not the recorded one), so deleting a bad
 # archive lets a re-send through again. scripts/dedupe_index.py builds records
@@ -431,8 +434,9 @@ def sop_uid(path):
 
 
 def routing_key(ds):
-    """What decides an archive's destination; sanitize() leaves no tabs."""
-    return f"{sanitize(getattr(ds, 'PatientID', ''))}\t{sanitize(getattr(ds, 'StudyDescription', ''))}"
+    """Raw PatientID + StudyDescription as one line (JSON escapes newlines)."""
+    return json.dumps([str(getattr(ds, "PatientID", "")), str(getattr(ds, "StudyDescription", ""))],
+                      ensure_ascii=False)
 
 
 def read_records(study_uid):

@@ -275,8 +275,9 @@ Captured here so a future AI assistant clearing context isn't surprised:
 - `process_study` compares the incoming files' SOP Instance UIDs (from the
   storescp file name `<modality>.<SOPInstanceUID>`, no DICOM parsing) with
   records in `seen/<StudyInstanceUID>/<folder>__<archive>.uids` (line 1
-  `# <archive path>`, line 2 `# key <PatientID>\t<StudyDescription>`
-  (sanitized), then one UID per line, 0600, written atomically). Only
+  `# <archive path>`, line 2 `# key ["<PatientID>", "<StudyDescription>"]`
+  (raw tags, JSON: sanitize() would make `ABC_DEF` and `ABC-DEF` one key),
+  then one UID per line, 0600, written atomically). Only
   records with the same key count: a re-send that fixes the tags must
   archive again. (Creating `~/<PatientID>/` after a guest/ archive does not
   change the key, so that re-send is still a duplicate.) A file name not of that form is never "known".
