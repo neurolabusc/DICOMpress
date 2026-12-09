@@ -50,6 +50,10 @@ fi
 [ -d "$INCOMING" ] || exit 0
 
 now=$(date +%s)
+# One deadline for the whole pass, well under the unit's TimeoutStartSec
+# (1800): a kill there strands a study in archiving.* with no ERROR logged.
+# Studies not started by then wait for the next tick, still as st_*.
+deadline=$((now + 1200))
 done_count=0
 failed=0
 
@@ -58,6 +62,7 @@ while IFS= read -r dir; do
   [ -n "$dir" ] || continue
   [ -d "$dir" ] || continue
   [ "$done_count" -lt "$MAX_PER_RUN" ] || break
+  [ "$(date +%s)" -lt "$deadline" ] || break
 
   name=$(basename "$dir")
   # Pre-rename scheme left done.<name> markers on failed studies; honour them.
@@ -96,15 +101,14 @@ while IFS= read -r dir; do
   # keeps writing into $work; archiving then would tar a partial object and
   # rmtree the rest. Wait while a file under $work is open (/proc, same uid
   # as storescp) and still growing; one open but idle for QUIET_SECONDS is a
-  # dead transfer, left for a human rather than archived half-written. The
-  # wait is capped well under the unit's TimeoutStartSec (1800): a kill there
-  # would strand the study in archiving.* with no ERROR logged.
-  stalled="" wait_start=$(date +%s)
+  # dead transfer, left for a human rather than archived half-written, as is
+  # one still growing at the pass deadline.
+  stalled=""
   while find /proc/[0-9]*/fd -lname "$work/*" -print -quit 2>/dev/null | grep -q .; do
     newest=$(find "$work" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -1)
     newest=${newest%%.*}
     if [ $(( $(date +%s) - ${newest:-0} )) -ge "$QUIET_SECONDS" ]; then stalled="idle for ${QUIET_SECONDS}s"; break; fi
-    if [ $(( $(date +%s) - wait_start )) -ge 900 ]; then stalled="still growing after 900s"; break; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then stalled="still growing at the pass deadline"; break; fi
     sleep 1
   done
   if [ -n "$stalled" ]; then
