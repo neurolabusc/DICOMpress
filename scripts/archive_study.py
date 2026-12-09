@@ -687,7 +687,11 @@ def process_study(study_dir):
                     os.close(os.open(final_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
                 except FileExistsError:
                     continue
-                os.replace(tmp_path, final_path)
+                try:
+                    os.replace(tmp_path, final_path)
+                except OSError:
+                    final_path.unlink(missing_ok=True)  # don't leave an empty archive
+                    raise
                 break
     finally:
         tmp_path.unlink(missing_ok=True)
