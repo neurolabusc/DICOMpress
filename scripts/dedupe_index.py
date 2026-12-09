@@ -70,8 +70,12 @@ def read_archive(path):
 def index_existing():
     done = set()  # archive paths that already have a record
     for rec in SEEN_DIR.glob("*/*.uids"):
-        with open(rec, errors="replace") as fh:
-            first = fh.readline().rstrip("\n")
+        try:
+            with open(rec, errors="replace") as fh:
+                first = fh.readline().rstrip("\n")
+        except OSError as e:
+            print(f"unreadable record {rec}, skipped: {e}")
+            continue
         if first.startswith("# "):
             done.add(first[2:])
     archives = sorted(BASE_DIR.glob("*/*.tar.zst"))

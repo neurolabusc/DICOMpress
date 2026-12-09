@@ -680,10 +680,14 @@ def process_study(study_dir):
             except OSError as e:
                 if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK):
                     raise
-                # No hard links on this filesystem (exFAT, some CIFS/NFS).
-                # shortcut: rename can replace a name a concurrent cron-mode run
-                # took in the instant since get_unique_path; fine for one scanner.
-                os.rename(tmp_path, final_path)
+                # No hard links (exFAT, some CIFS/NFS): claim the name with an
+                # O_EXCL placeholder, then replace it. The placeholder is newer
+                # than any old record, so no record vouches for it meanwhile.
+                try:
+                    os.close(os.open(final_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+                except FileExistsError:
+                    continue
+                os.replace(tmp_path, final_path)
                 break
     finally:
         tmp_path.unlink(missing_ok=True)
