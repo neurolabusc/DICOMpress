@@ -110,17 +110,20 @@ journalctl -u archive-watcher -f         # "quiet for …s … archiving", then 
    [ -f "$B"/archive-watcher.conf ] && sudo install -m 644 "$B"/archive-watcher.conf /usr/local/etc/
    sudo systemctl daemon-reload
    sudo systemctl restart storescp.service       # scanner idle, as for the deploy
+   # The old units stage in /tmp. Move pending st_* back BEFORE starting the
+   # watcher: across filesystems mv copies, and a watcher could archive (and
+   # delete) a half-copied study.
+   sudo -u radmin sh -c 'for d in /var/lib/dicompress/incoming/st_*; do [ -e "$d" ] && mv -T "$d" "/tmp/dicom_incoming/${d##*/}"; done; true'
    sudo systemctl start archive-watcher.timer
    ```
 
 3. **Pending studies.**
-   - `st_<UID>` dirs: the old watcher archives any `st_*` dir; nothing to do.
+   - `st_<UID>` dirs: moved back in step 2; the old watcher archives them.
    - `archiving.st_*` dirs are studies whose archive run failed under the new
      watcher. The old one ignores them. After fixing the cause, retry one with
      `mv -T /var/lib/dicompress/incoming/archiving.st_X.<epoch> /tmp/dicom_incoming/st_X` (`-T` refuses to nest it if a newer
-     `st_X` exists; archive that one first).
-   - The old units stage in `/tmp/dicom_incoming`: move any `st_*` still in
-     `/var/lib/dicompress/incoming` there (`sudo -u radmin mv -T … /tmp/dicom_incoming/st_X`).
+     `st_X` exists; archive that one first). Across filesystems, `mv` it to a
+     name outside `st_*` first, then rename it to `st_X`.
 
 4. **NIfTI converter** (if it was enabled). Step 1 stopped the timer, not
    a pass already running. Stop that (SIGTERM; the script cleans its

@@ -94,12 +94,21 @@ while IFS= read -r dir; do
   fi
   # An association that opened a file between the age check and the rename
   # keeps writing into $work; archiving then would tar a partial object and
-  # rmtree the rest. Wait for open fds under $work (/proc, same uid as
-  # storescp) to close; --dimse-timeout (60 s) < QUIET_SECONDS bounds a stall.
-  for _ in $(seq "$QUIET_SECONDS"); do
-    find /proc/[0-9]*/fd -lname "$work/*" -print -quit 2>/dev/null | grep -q . || break
+  # rmtree the rest. Wait while a file under $work is open (/proc, same uid
+  # as storescp) and still growing; one open but idle for QUIET_SECONDS is a
+  # dead transfer, left for a human rather than archived half-written.
+  stalled=0
+  while find /proc/[0-9]*/fd -lname "$work/*" -print -quit 2>/dev/null | grep -q .; do
+    newest=$(find "$work" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -1)
+    newest=${newest%%.*}
+    if [ $(( $(date +%s) - ${newest:-0} )) -ge "$QUIET_SECONDS" ]; then stalled=1; break; fi
     sleep 1
   done
+  if [ "$stalled" -eq 1 ]; then
+    log "ERROR: $work has a file open but idle for ${QUIET_SECONDS}s -- not archived, left for a human"
+    failed=$((failed + 1)); done_count=$((done_count + 1))
+    continue
+  fi
   $ARCHIVE_CMD "$work"; rc=$?
   if [ "$rc" -eq 0 ] && [ ! -d "$work" ]; then
     log "study $name archived"
