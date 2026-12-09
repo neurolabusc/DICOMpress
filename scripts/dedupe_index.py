@@ -68,16 +68,10 @@ def read_archive(path):
 
 
 def index_existing():
-    done = set()  # archive paths that already have a record
-    for rec in SEEN_DIR.glob("*/*.uids"):
-        try:
-            with open(rec, errors="replace") as fh:
-                first = fh.readline().rstrip("\n")
-        except OSError as e:
-            print(f"unreadable record {rec}, skipped: {e}")
-            continue
-        if first.startswith("# "):
-            done.add(first[2:])
+    # Live records only (read_records' rules): an archive replaced at the same
+    # path after its record was written needs indexing again.
+    study_dirs = [p for p in SEEN_DIR.iterdir() if p.is_dir()] if SEEN_DIR.is_dir() else []
+    done = {str(a) for d in study_dirs for a, _key, _uids in read_records(d.name)}
     archives = sorted(BASE_DIR.glob("*/*.tar.zst"))
     todo = [a for a in archives if str(a) not in done]
     print(f"{len(archives)} local archive(s), {len(todo)} not yet recorded.")
@@ -132,9 +126,10 @@ def report(out_path):
                 n_red += 1
                 bytes_red += a.stat().st_size
                 rows.append(("REDUNDANT", study, str(a), len(uids),
-                             ";".join(k.name for k in kept), mirrors(a.name)))
+                             ";".join(k.name for k, k_uids in kept if k_uids & uids),
+                             mirrors(a.name)))
             else:
-                kept.append(a)
+                kept.append((a, uids))
                 covered |= uids
                 rows.append(("KEEP", study, str(a), len(uids), "", mirrors(a.name)))
     with open(out_path, "w") as fh:
