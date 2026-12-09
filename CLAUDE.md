@@ -270,6 +270,24 @@ Captured here so a future AI assistant clearing context isn't surprised:
   send real identifiers; don't add more tag values to the log payload
   casually.
 
+## Duplicate detection
+
+- `process_study` compares the incoming files' SOP Instance UIDs (from the
+  storescp file name `<modality>.<SOPInstanceUID>`, no DICOM parsing) with
+  records in `seen/<StudyInstanceUID>/<folder>__<archive>.uids` (line 1
+  `# <archive path>`, then one UID per line, 0600, written atomically).
+  All known: rmtree + `Duplicate ignored` log post, return. Some known:
+  those files are unlinked before the tar, so the archive holds only new
+  images. The record is written right after the local archive.
+- A record counts only while its archive exists; that is the escape hatch
+  for deleting a bad archive. Keep it.
+- A StudyInstanceUID that isn't digits/dots (<=64) skips the check rather
+  than becoming a path component. Keep `STUDY_UID_RE.fullmatch`.
+- This is the only dedupe point: the SMB mirror, converter and NAS backup
+  see only what gets archived. `scripts/dedupe_index.py` back-fills records
+  from existing local archives and writes a KEEP/REDUNDANT report; it never
+  deletes.
+
 ## NIfTI conversion (convert_nifti.py)
 
 - Separate timer (`systemd/nifti-convert.*`), not a step in
@@ -334,6 +352,8 @@ Captured here so a future AI assistant clearing context isn't surprised:
   lists the watcher's overridable knobs.
 - `monitor/dicom-monitor.sh` (+ `.env.example`, `.conf.example`) — the
   optional health monitor; addresses and webhook from the environment.
+- `scripts/dedupe_index.py` — records existing archives for duplicate
+  detection and reports duplicates already on disk (read-only).
 - `scripts/nas_backup.py` — add-only rsync of DataHub archives to a second
   NAS (timer); imports `CONFIG` from `archive_study.py`.
 - `scripts/config.example.json` — template for `~/.config/dicompress/config.json`.

@@ -16,11 +16,13 @@ What a deploy changes on the server:
 | `/etc/systemd/system/nifti-convert.{service,timer}`, `/usr/local/bin/convert_nifti.py` | new, optional |
 | `/etc/systemd/system/dicompress-retry-mirrors.{service,timer}` | new; replaces the `*/15 … --retry-mirrors` line in radmin's crontab |
 | `/etc/systemd/system/dicompress-nas-backup.{service,timer}`, `/usr/local/bin/nas_backup.py`, NAS mount in `/etc/fstab` | new, optional; add-only backup to a second NAS |
+| `/usr/local/bin/archive_study.py` (duplicate detection), `/usr/local/bin/dedupe_index.py`, `~/.config/dicompress/seen/` | re-sent images are discarded; roll back by restoring the old `archive_study.py` from the snapshot (`seen/` is then ignored) |
 | venv | `pip install dcm2niix` (new, only used by the converter) |
 | `~/.config/dicompress/config.json` | optional new `"nifti"` block |
 
 `archive_study.py` reads metadata from the first file in sorted order (the
-same file the converter reads); `teams_notifier.py` is unchanged.
+same file the converter reads) and gains duplicate detection (README
+"Duplicate studies"); `teams_notifier.py` is unchanged.
 
 The health monitor (`monitor/dicom-monitor.sh` → `/usr/local/bin/`) moves
 from `/etc/cron.d/dicom-monitor` to a root `dicom-monitor.timer`, and its
